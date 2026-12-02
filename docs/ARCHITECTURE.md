@@ -221,8 +221,95 @@ library, hidden from every user's menus. Code in `Following/`.
 
 `ProxySigningSecret` signs every proxy URL (`ProxyUrlSigner`). The config page's **Rotate signing secret**
 (`POST /Portalito/Admin/RotateSecret`, admin only) replaces it, revoking every URL handed out (12 h VOD, 7 d live, and
-the permanent Siguiendo `.strm` ones), and queues the Siguiendo sync, whose files stamp changes, so the `.strm` files
-are re-signed at once.
+the permanent Siguiendo and Novedades `.strm` ones), and queues both syncs -- Siguiendo's files stamp changes, and
+Novedades writes every `.strm` on each run -- so the `.strm` files are re-signed at once.
+
+## Recently added: the "Novedades" libraries
+
+Jellyfin's **Recently added** home rows, like Next Up, are built per library and never from channels (asking
+`/Items/Latest` for the channel returns nothing). So the newest released titles of a configured catalog are written to a
+*visible* library, reusing the Siguiendo machinery (`FollowWriter`, `FollowLibrary` with a `MirrorLibrarySpec`, the
+`.strm` play URL, `FollowPlaybackFilter`, subtitles). Code in `Recent/`. Three libraries, each off until its catalog
+setting is filled: **Películas** (movies), **Series** and **Anime** (shows).
+
+- **Which titles** (`RecentPlanner`): "del momento", not merely newest -- the newest-only rows were full of titles nobody
+  had heard of (owner, 2026-12-01). A Novedades library holds the best-rated of its catalog's recent releases: the
+  catalog's listing is read page by page (this year, and last year when the window reaches it) back 90 days; each title
+  is rated by TMDB; `TopRated` keeps those released in the last 30 days with at least 25 votes (10 for anime), widening
+  to 60 then 90 days while fewer than 15 qualify, best rating first (votes break ties), up to 60 movies / 40 shows.
+  Without a TMDB key it falls back to the newest. Titles someone has in progress, marked favorite or played in the last
+  60 days stay after dropping out, so their progress doesn't vanish. An empty listing changes nothing (a portal glitch).
+- **Ranked by "date added"**: Jellyfin's "Recently added" row orders by the item's `DateCreated`, which it reads from the
+  NFO's `dateadded`. A ranked title's `dateadded` is today at noon minus a minute per place (`RankAdded`), so the row
+  lists them best first. For a show it's its newest episode that carries it, since a TV library's row orders each
+  series by its newest episode; the other episodes keep their air day.
+- **Files** (`RecentFiles`): under `RecentLibraryPath` (default `<data>/portalito/novedades`), `peliculas/Title (Year)
+  [portalito-<contentId>]/` with `movie.strm` (the never-expiring `/Portalito/play/<contentId>` URL), `movie.nfo` and
+  `poster`/`backdrop`/`landscape`/`logo` images. TMDB (when a key is set) fills a blank synopsis/poster/rating, adds the
+  landscape art, and gives the TMDB id. The poster is tried from the portal, then TMDB: many portal poster links answer
+  an error (measured 2026-12-01: over half of the newest movies).
+- **Shows** (Series, Anime): the listing's released series seasons, one per show name (`RecentPlanner.NewestSeasons`),
+  are ranked as above by their show's TMDB rating, then resolved to their canonical show (the lowest season's
+  contentId, one portal call per season not seen before) until 40 shows. Each is written by `ShowMirror` -- the code the
+  Siguiendo sync uses: every season's episodes, TMDB art, refetched every 12 h, bookkept in a `FollowStore`
+  (`<data>/portalito/novedades-*.json`, `categoria-*.json`); one sync run builds a show once even when several
+  libraries hold it. A watched show that drops out is kept, still refreshed, dated as it was last written.
+- **Which libraries** (`RecentLibraries.Plan`): the built-in ones (`LibraryPresets`: three Novedades, eight movie
+  genres, four series rows, six platforms, each row carrying its own definition so it doesn't depend on `FeaturedRows`),
+  then the custom rows of `CategoryLibraries`. Each is switched on unless its key is in `DisabledLibraries` (or the
+  `LibrariesEnabled` master switch is off) and is kept only when it can be built: a Novedades one needs its catalog, a
+  row one the TMDB key and a row of a single kind. All on by default (owner decision 2026-12-02).
+- **Switching off** (`LibraryCleaner`): only what nobody wants is removed (`RecentLibraries.Stale`): a library of ours
+  (by marker) that is switched off, dropped from the custom list or renamed, or left on a folder that moved. One that is
+  on but can't be built right now -- the TMDB key cleared for a while, a catalog blanked, a Destacado row renamed -- is
+  only skipped by the sync, never deleted; and nothing is removed while the plugin isn't configured (settings Jellyfin
+  couldn't load come back as defaults). Removal takes the virtual folder, its item and titles (`DeleteItem`; without it
+  they stayed in the database and in users' views until the next full scan, even across restarts), its folder of files
+  (only a real folder still holding the marker) and its store, then revalidates the top folders (users' views come from
+  a cached list) and drops it from users' saved order. A library of the user's that merely lists one of our folders
+  loses that folder (`RemoveMediaPath`), never itself. One failing is logged and the rest go on.
+- **When it runs**: `RecentTrigger` on save, comparing what the settings want before and after (`Signature`/`Changes`),
+  with the latest saved settings (two quick saves can't remove what the second one wants back), and it queues the sync
+  when a library appeared or changed; the sync also cleans first. Each library has a lock (`LibraryCleaner.Lock`) held by
+  the sync while it writes it and by the cleaner while it removes it, and the sync checks again before creating or
+  scanning a library, so one switched off mid-sync is removed once the sync is done with it. Measured 2026-12-02: gone
+  from the views in ~8 s.
+- **Live TV libraries** (`LiveLibraryFolders`, default Colombia and Deportes): one home-videos library per chosen folder
+  of the channel's "TV en vivo" tab (`LiveFolders`: the portal's live categories, the same list the channel shows),
+  below every other library (owner decision 2026-12-02). Flat files, one set per channel (`LiveFiles`; a home-videos
+  library shows sub-folders as folders): a `.strm` with the channel's never-expiring signed playlist URL
+  (`/Portalito/tv/<code>.m3u8`, its own signature kind, served like the expiring `live/` one), an NFO dated by the
+  channel's place in the folder, a square card (jellyfin-web draws a home-videos "Recently added" row with square cards
+  -- measured in its 10.11 bundle) and a wide thumb, drawn from the logo (`CollageRenderer.RenderCard`). Played through
+  Jellyfin's own streaming like the other libraries (`FollowPlaybackFilter`, which skips the episode preparation and
+  subtitles for them); with no length, Jellyfin would keep a resume point and mark the channel played (hiding it from
+  the row), so `RecentTrigger` clears both when its playback stops. Works without a portal account (measured
+  2026-12-02 on the anonymous test device: 53 and 84 channels, playback through the library).
+- **Category libraries** (the genre, series, platform and custom ones): a row as its own library.
+  A TV library for a row of series, a movie library for a row of movies (a mixed one, trending, can't). Its titles are
+  the row's portal matches (`DiscoveryBrowser.RowAsync` with a row definition), up to 150 from up to 8 TMDB pages (10 for
+  movies) -- where the browsing row stops at 3 pages and 60 titles -- and the row lists them newest release first: a show by
+  its newest aired episode (`LatestAired`), since the row matched the season closest to the show's first air date. If
+  a fresh row is under half what the library holds (`LooksPartial`: a portal hiccup left searches failed), the sync
+  adds and refreshes but removes nothing.
+- **Same show in two libraries**: a show in Novedades and Siguiendo has the same Custom id, which is what Jellyfin keys
+  a series' watch data by (see "Stable ids" above), so both copies should share progress. Whether Next Up and Continue
+  Watching then list it once or twice hasn't been verified yet.
+- **The libraries** ("Novedades · Películas", "· Series", "· Anime"): no metadata/image fetchers, created once they
+  have titles, each recognized by its own marker file (`portalito-novedades-<name>.txt` -- a shared one would make one
+  library's stale-library cleanup remove the others), shared with users who can open the channel and blocked (the
+  `portalito-siguiendo` tag) for those who can't -- but, unlike Siguiendo, not hidden.
+- **Library order**: Jellyfin orders a user's libraries, and their home "Recently added" rows, by the user's
+  `OrderedViews`, then by name. Each run puts the plugin's libraries a user hasn't placed yet after everything else they
+  see -- in `LibraryPresets` order, then the custom ones (`RecentLibraries.Order`): right after the closest earlier one of
+  ours already placed, so one switched back on returns to its spot -- and leaves any the user moved where they are.
+- **Matches**: a TMDB title's portal match is cached a week, a miss a day (`DiscoveryBrowser`), so a daily run doesn't
+  search the portal again for titles it already placed.
+- **When**: `RecentSyncTask` ("Sincronizar Portalito · Novedades") daily at 4:00 (not at startup: a full run is thousands
+  of portal calls), one library after the other (one failing doesn't stop the rest); every show's episodes are
+  refetched on each daily run, each show once even when several libraries hold it. Saving the settings queues it when a
+  library was switched on; the config page's **Sync libraries now** runs it by hand (`POST Portalito/Admin/SyncLibraries`).
+  `GET Portalito/Admin/Status` gives the page each library's state and title count, the sync's state and the last test.
 
 ### Proxy limits
 
@@ -257,6 +344,7 @@ TMDB never decides what plays: everything played is the portal's.
 | Task | Schedule | What it does |
 |---|---|---|
 | Sincronizar Portalito · Siguiendo | at startup, every 30 min, and after a channel episode stops | mirrors followed series into the hidden Next Up library (see above) |
+| Sincronizar Portalito · Novedades | daily 04:00 | keeps the visible "Novedades" and category libraries (best-rated recent releases; Netflix, genres...) for the home's Recently added rows (see above) |
 | Logo del canal Portalito | at startup, Sundays 03:20 | gives the channel whichever of its images (logo, banner, backdrop) it lacks; Jellyfin only asks a channel for images when it first creates it. Hand-set images are kept |
 | Reparar series Portalito | at startup, Sundays 03:45 | fills runtimes and episode seasons into titles Jellyfin saved before they were known (what Continue Watching needs) |
 | Indexar catálogo Portalito | Sundays 04:00 | walks the catalogs and live categories so their items exist in Jellyfin's library and show up in search |

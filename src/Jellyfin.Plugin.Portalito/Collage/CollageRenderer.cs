@@ -65,6 +65,43 @@ public static class CollageRenderer
         }
     }
 
+    /// <summary>A live channel's wide card (16:9): its thumb, for clients and views that show wide cards.</summary>
+    public const int CardWidth = 1280;
+    public const int CardHeight = 720;
+
+    /// <summary>
+    /// A live channel's square card: its primary image. jellyfin-web draws a home-videos library's "Recently added" home
+    /// row with square cards (homesections: "music" or "homevideos" -> square, measured in 10.11's bundle 2026-12-02), and
+    /// a logo sits well in a square.
+    /// </summary>
+    public const int SquareSize = 800;
+
+    /// <summary>
+    /// A live channel's card of <paramref name="width"/> x <paramref name="height"/>: its logo whole on the dark
+    /// background -- clients print the channel's name under the card already -- or, without a logo that decodes, its
+    /// name on a band so the card isn't blank. JPEG bytes.
+    /// </summary>
+    public static byte[] RenderCard(byte[]? logo, string label, int width = CardWidth, int height = CardHeight)
+    {
+        using var bitmap = logo is null ? null : TryDecode(logo);
+        using var surface = SKSurface.Create(new SKImageInfo(width, height));
+        var canvas = surface.Canvas;
+        canvas.Clear(Background);
+        if (bitmap is not null)
+        {
+            var side = width * 0.12f;
+            DrawInto(canvas, bitmap, SKRect.Create(side, height * 0.08f, width - (2 * side), height * 0.84f), CollageFit.Contain);
+        }
+        else
+        {
+            DrawBand(canvas, label, width, height, height / 5, 0.13f * Math.Min(width, height * 16 / 9f));
+        }
+
+        using var image = surface.Snapshot();
+        using var data = image.Encode(SKEncodedImageFormat.Jpeg, 88);
+        return data.ToArray();
+    }
+
     private static SKBitmap? TryDecode(byte[] bytes)
     {
         try
@@ -103,26 +140,28 @@ public static class CollageRenderer
         }
     }
 
-    private static void DrawBand(SKCanvas canvas, string label)
+    private static void DrawBand(SKCanvas canvas, string label) => DrawBand(canvas, label, Width, Height, BandHeight, 72);
+
+    private static void DrawBand(SKCanvas canvas, string label, int width, int height, int bandHeight, float size)
     {
         using (var band = new SKPaint { Color = new SKColor(0, 0, 0, 190) })
         {
-            canvas.DrawRect(SKRect.Create(0, Height - BandHeight, Width, BandHeight), band);
+            canvas.DrawRect(SKRect.Create(0, height - bandHeight, width, bandHeight), band);
         }
 
         // DejaVu Sans is what the Jellyfin container has (and covers Spanish accents); the default face otherwise.
         using var typeface = SKTypeface.FromFamilyName("DejaVu Sans", SKFontStyle.Bold) ?? SKTypeface.Default;
-        using var font = new SKFont(typeface, 72);
+        using var font = new SKFont(typeface, size);
         using var text = new SKPaint { Color = SKColors.White, IsAntialias = true };
-        const float maxWidth = Width - 48;
-        var width = font.MeasureText(label);
-        if (width > maxWidth)
+        float maxWidth = width - 48;
+        var measured = font.MeasureText(label);
+        if (measured > maxWidth)
         {
-            font.Size *= maxWidth / width;
-            width = font.MeasureText(label);
+            font.Size *= maxWidth / measured;
+            measured = font.MeasureText(label);
         }
 
-        var baseline = Height - (BandHeight / 2f) + (font.Metrics.CapHeight / 2f);
-        canvas.DrawText(label, (Width - width) / 2f, baseline, SKTextAlign.Left, font, text);
+        var baseline = height - (bandHeight / 2f) + (font.Metrics.CapHeight / 2f);
+        canvas.DrawText(label, (width - measured) / 2f, baseline, SKTextAlign.Left, font, text);
     }
 }

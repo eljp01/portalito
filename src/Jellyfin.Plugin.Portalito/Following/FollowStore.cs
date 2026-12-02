@@ -3,7 +3,7 @@ using System.Text.Json;
 namespace Jellyfin.Plugin.Portalito.Following;
 
 /// <summary>A show the "Siguiendo" library mirrors: where its files are and when its episode list was last fetched.</summary>
-/// <remarks><see cref="Stamp"/> is the <c>FollowSyncTask.FilesStamp</c> the files were written under (null before 0.1.1.6).</remarks>
+/// <remarks><see cref="Stamp"/> is the <c>ShowMirror.FilesStamp</c> the files were written under (null before 0.1.1.6).</remarks>
 public sealed record FollowedShow(string ShowId, string Name, string Folder, IReadOnlyList<string> SeasonIds, DateTime AddedUtc, DateTime RefreshedUtc, string? Stamp = null);
 
 /// <summary>

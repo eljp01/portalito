@@ -92,10 +92,16 @@ public static class TmdbLists
 
     public const int MaxPages = 3;
 
+    /// <summary>
+    /// The most pages a library built from a row may fetch (<c>CategoryLibraries</c>): a library holds up to ~150 titles,
+    /// where a browsing row stops at 60.
+    /// </summary>
+    public const int MaxLibraryPages = 12;
+
     public static bool IsKnownSource(string source) => Sources.ContainsKey(source);
 
     /// <summary>The TMDB path, the query parameters (without api_key/language/page) and the page count for a row.</summary>
-    public static (string Path, bool? IsSeries, Dictionary<string, string> Query, int Pages)? Endpoint(FeaturedRow row)
+    public static (string Path, bool? IsSeries, Dictionary<string, string> Query, int Pages)? Endpoint(FeaturedRow row, int maxPages = MaxPages)
     {
         if (!Sources.TryGetValue(row.Source, out var source))
         {
@@ -137,7 +143,7 @@ public static class TmdbLists
             Add(query, isSeries == true ? "first_air_date_year" : "primary_release_year", Get(p, "year"));
         }
 
-        var pages = int.TryParse(Get(p, "pages"), out var n) ? Math.Clamp(n, 1, MaxPages) : DefaultPages;
+        var pages = int.TryParse(Get(p, "pages"), out var n) ? Math.Clamp(n, 1, maxPages) : DefaultPages;
         return (path, isSeries, query, pages);
     }
 

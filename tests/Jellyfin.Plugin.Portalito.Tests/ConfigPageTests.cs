@@ -1,6 +1,8 @@
 using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using Jellyfin.Plugin.Portalito.Configuration;
+using Jellyfin.Plugin.Portalito.Recent;
+using Jint;
 using Xunit;
 
 namespace Jellyfin.Plugin.Portalito.Tests;
@@ -8,11 +10,12 @@ namespace Jellyfin.Plugin.Portalito.Tests;
 /// <summary>
 /// The config page is plain HTML/JS that Jellyfin serves from an embedded resource; nothing in the build checks that it
 /// lines up with <see cref="PluginConfiguration"/>. These tests catch the mismatches that would otherwise only show up as
-/// an empty or non-saving page in a running Jellyfin.
+/// an empty or non-saving page in a running Jellyfin. The page's script loads, saves, imports and exports every setting
+/// through one field registry (<c>var fields = [...]</c>), so most checks are about that registry.
 /// </summary>
 public class ConfigPageTests
 {
-    // Set programmatically (generated on first use / a one-time migration flag), deliberately not editable on the page.
+    // Set programmatically (generated on first use / a one-time migration flag / learned), deliberately not on the page.
     private static readonly string[] NotOnThePage = { nameof(PluginConfiguration.ProxySigningSecret), nameof(PluginConfiguration.FeaturedRowsSeeded), nameof(PluginConfiguration.DiscoveredSeeds) };
 
     private static readonly Lazy<string> Html = new(() =>
@@ -27,15 +30,44 @@ public class ConfigPageTests
     // GetPages/Id only read constants; the constructor just needs Jellyfin's services.
     private static Plugin PluginWithoutHost() => (Plugin)RuntimeHelpers.GetUninitializedObject(typeof(Plugin));
 
-    private static string[] InputIds()
-        => Regex.Matches(Html.Value, @"<input\s+id=""(\w+)""").Select(m => m.Groups[1].Value).ToArray();
+    /// <summary>The registry: (id, type) for every setting the script handles.</summary>
+    private static (string Id, string Type)[] Registry()
+    {
+        var list = Regex.Match(Html.Value, @"var fields = \[(.*?)\]\.map", RegexOptions.Singleline).Groups[1].Value;
+        return Regex.Matches(list, @"\['(\w+)', '(\w+)'\]").Select(m => (m.Groups[1].Value, m.Groups[2].Value)).ToArray();
+    }
 
-    private static string[] SelectIds()
-        => Regex.Matches(Html.Value, @"<select\s+id=""(\w+)""").Select(m => m.Groups[1].Value).ToArray();
+    /// <summary>The selects the script builds itself (the Novedades catalog pickers), by id.</summary>
+    private static string[] ScriptedSelects()
+    {
+        var map = Regex.Match(Html.Value, @"var novedadesCatalog = \{(.*?)\};").Groups[1].Value;
+        return Regex.Matches(map, @":\s*'(\w+)'").Select(m => m.Groups[1].Value).ToArray();
+    }
 
-    // A config property is editable on the page through an <input> or a <select>.
-    private static string[] ControlIds()
-        => InputIds().Concat(SelectIds()).ToArray();
+    /// <summary>Elements with an id and their tag/type: input (with its type), select, textarea.</summary>
+    private static Dictionary<string, string> Controls()
+    {
+        var controls = new Dictionary<string, string>();
+        foreach (Match m in Regex.Matches(Html.Value, @"<input\s+id=""(\w+)""\s+type=""(\w+)"""))
+        {
+            controls[m.Groups[1].Value] = m.Groups[2].Value;
+        }
+
+        foreach (Match m in Regex.Matches(Html.Value, @"<(select|textarea)\s+id=""(\w+)"""))
+        {
+            controls[m.Groups[2].Value] = m.Groups[1].Value;
+        }
+
+        foreach (var id in ScriptedSelects())
+        {
+            controls[id] = "select";
+        }
+
+        return controls;
+    }
+
+    private static HashSet<string> Properties()
+        => typeof(PluginConfiguration).GetProperties().Select(p => p.Name).ToHashSet();
 
     private static string[] EditableProperties()
         => typeof(PluginConfiguration)
@@ -57,85 +89,254 @@ public class ConfigPageTests
 
     [Fact]
     public void The_page_uses_the_plugin_id()
-    {
-        var plugin = PluginWithoutHost();
+        => Assert.Contains($"var pluginId = '{PluginWithoutHost().Id}';", Html.Value);
 
-        Assert.Contains($"var pluginId = '{plugin.Id}';", Html.Value);
+    [Fact]
+    public void Every_editable_configuration_property_is_in_the_field_registry()
+    {
+        Assert.NotEmpty(Registry());
+        Assert.Empty(EditableProperties().Except(Registry().Select(f => f.Id)));
     }
 
     [Fact]
-    public void Every_input_on_the_page_is_a_configuration_property()
+    public void Every_registry_field_is_a_configuration_property_listed_once()
     {
-        var properties = typeof(PluginConfiguration).GetProperties().Select(p => p.Name).ToHashSet();
+        var ids = Registry().Select(f => f.Id).ToArray();
 
-        Assert.NotEmpty(InputIds());
-        Assert.All(InputIds(), id => Assert.Contains(id, properties));
+        Assert.All(ids, id => Assert.Contains(id, Properties()));
+        Assert.Equal(ids.Length, ids.Distinct().Count());
     }
 
     [Fact]
-    public void Every_editable_configuration_property_has_an_input_on_the_page()
-        => Assert.Empty(EditableProperties().Except(ControlIds()));
-
-    [Fact]
-    public void Every_select_is_a_configuration_property_handled_by_the_script()
+    public void Every_registry_field_has_a_control_of_its_kind()
     {
-        var properties = typeof(PluginConfiguration).GetProperties().Select(p => p.Name).ToHashSet();
-        foreach (var id in SelectIds())
+        var controls = Controls();
+        foreach (var (id, type) in Registry())
         {
-            Assert.Contains(id, properties);
-            Assert.Contains($"config.{id} = document.querySelector('#{id}').value;", Html.Value);
-            Assert.Contains($"document.querySelector('#{id}').value = config.{id}", Html.Value);
+            Assert.True(controls.TryGetValue(id, out var control), $"{id} has no control on the page");
+            var expected = type switch
+            {
+                "bool" => new[] { "checkbox" },
+                "text" => new[] { "text", "password", "url", "hidden" },
+                "list" => new[] { "textarea" },
+                "select" => new[] { "select" },
+                _ => Array.Empty<string>(),
+            };
+            Assert.Contains(control, expected);
+            var property = typeof(PluginConfiguration).GetProperty(id)!.PropertyType;
+            Assert.Equal(type == "bool" ? typeof(bool) : typeof(string), property);
         }
     }
 
     [Fact]
-    public void Text_fields_loaded_and_saved_by_the_script_are_exactly_the_text_inputs()
+    public void Every_settings_control_on_the_page_is_in_the_registry()
     {
-        var list = Regex.Match(Html.Value, @"var textFields = \[(.*?)\];").Groups[1].Value;
-        var scripted = Regex.Matches(list, @"'(\w+)'").Select(m => m.Groups[1].Value).ToArray();
-        var textInputs = Regex.Matches(Html.Value, @"<input\s+id=""(\w+)""[^>]*type=""(?:text|password)""")
-            .Select(m => m.Groups[1].Value)
-            .ToArray();
+        var registered = Registry().Select(f => f.Id).ToHashSet();
+        var settingsControls = Controls().Keys.Where(Properties().Contains);
 
-        Assert.Equal(textInputs.OrderBy(x => x), scripted.OrderBy(x => x));
+        Assert.All(settingsControls, id => Assert.Contains(id, registered));
     }
 
     [Fact]
-    public void Every_checkbox_input_is_a_boolean_property_handled_by_the_script()
+    public void Every_env_example_key_is_a_setting_on_the_page()
     {
-        var checkboxes = Regex.Matches(Html.Value, @"<input\s+id=""(\w+)""[^>]*type=""checkbox""").Select(m => m.Groups[1].Value).ToArray();
-        var list = Regex.Match(Html.Value, @"var boolFields = \[(.*?)\];").Groups[1].Value;
-        var scripted = Regex.Matches(list, @"'(\w+)'").Select(m => m.Groups[1].Value).ToArray();
+        static string Normalize(string key) => Regex.Replace(key.ToUpperInvariant().Replace("PORTALITO_", string.Empty, StringComparison.Ordinal), "[^A-Z0-9]", string.Empty);
+        var envExample = Path.Combine(RepoRoot(), ".env.example");
+        var keys = File.ReadAllLines(envExample)
+            .Select(l => Regex.Match(l, @"^(PORTALITO_\w+)="))
+            .Where(m => m.Success)
+            .Select(m => Normalize(m.Groups[1].Value))
+            .ToHashSet();
+        var registry = Registry().Select(f => Normalize(f.Id)).ToHashSet();
 
-        Assert.NotEmpty(checkboxes);
-        Assert.Equal(checkboxes.OrderBy(x => x), scripted.OrderBy(x => x));
-        foreach (var id in checkboxes)
-        {
-            Assert.Equal(typeof(bool), typeof(PluginConfiguration).GetProperty(id)!.PropertyType);
-            Assert.Contains($"config.{id} = ", Html.Value);
-            Assert.Contains($"'#{id}').checked = !!config.{id}", Html.Value);
-        }
+        // Learned by the plugin itself (not on the page; listed in .env.example only for reference).
+        keys.Remove(Normalize(nameof(PluginConfiguration.DiscoveredSeeds)));
+        Assert.Empty(keys.Except(registry));
+        Assert.Empty(registry.Except(keys));
     }
 
     [Fact]
     public void The_bulk_import_export_controls_are_wired()
     {
-        // The import/export box fills every field from a pasted .env/JSON (and dumps them back); if it were
-        // dropped, setup would silently go back to typing ~26 fields by hand. It reuses textFields, so field
-        // coverage is already guarded by the tests above -- this just keeps the controls present and bound.
         Assert.Contains(@"id=""ImportExportText""", Html.Value);
-        Assert.Contains(@"id=""PortalitoImportButton""", Html.Value);
-        Assert.Contains(@"id=""PortalitoExportButton""", Html.Value);
-        Assert.Contains("addEventListener('click', importIntoForm)", Html.Value);
-        Assert.Contains("addEventListener('click', exportCurrent)", Html.Value);
+        Assert.Contains("el('PortalitoImportButton').addEventListener('click'", Html.Value);
+        Assert.Contains("el('PortalitoExportButton').addEventListener('click'", Html.Value);
     }
 
     [Fact]
     public void Secrets_are_masked_inputs()
     {
-        foreach (var id in new[] { nameof(PluginConfiguration.TripleDesKeyHex), nameof(PluginConfiguration.DeviceSn), nameof(PluginConfiguration.DeviceToken), nameof(PluginConfiguration.AccountPassword), nameof(PluginConfiguration.TmdbApiKey) })
+        foreach (var id in new[]
+                 {
+                     nameof(PluginConfiguration.TripleDesKeyHex), nameof(PluginConfiguration.DeviceSn), nameof(PluginConfiguration.DeviceToken),
+                     nameof(PluginConfiguration.AccountPassword), nameof(PluginConfiguration.TmdbApiKey), nameof(PluginConfiguration.RequestSignSecret),
+                     nameof(PluginConfiguration.DiscoveryAesKey), nameof(PluginConfiguration.LoginPasswordSalt), nameof(PluginConfiguration.SnTokenSalt),
+                     nameof(PluginConfiguration.ContentAuthSaltHex), nameof(PluginConfiguration.XtreamPassword),
+                 })
         {
-            Assert.Matches($@"<input\s+id=""{id}""[^>]*type=""password""", Html.Value);
+            Assert.Matches($@"<input\s+id=""{id}""\s+type=""password""", Html.Value);
         }
+    }
+
+    [Fact]
+    public void The_tabs_and_panels_match()
+    {
+        var tabs = Regex.Matches(Html.Value, @"role=""tab"" id=""ptl-tab-(\w+)"" aria-controls=""ptl-panel-(\w+)""").ToArray();
+        var panels = Regex.Matches(Html.Value, @"role=""tabpanel"" id=""ptl-panel-(\w+)"" aria-labelledby=""ptl-tab-(\w+)""").ToArray();
+
+        Assert.NotEmpty(tabs);
+        Assert.All(tabs, t => Assert.Equal(t.Groups[1].Value, t.Groups[2].Value));
+        Assert.Equal(tabs.Select(t => t.Groups[1].Value), panels.Select(p => p.Groups[1].Value));
+        Assert.All(panels, p => Assert.Equal(p.Groups[1].Value, p.Groups[2].Value));
+    }
+
+    [Fact]
+    public void Every_built_in_library_group_has_a_card_and_every_novedades_library_a_catalog_picker()
+    {
+        foreach (var group in Enum.GetValues<LibraryGroup>().Where(g => g != LibraryGroup.Custom))
+        {
+            Assert.Matches($@"\b{group}: \{{ title:", Html.Value);
+        }
+
+        var pickers = Regex.Matches(Regex.Match(Html.Value, @"var novedadesCatalog = \{(.*?)\};").Groups[1].Value, @"'([\w-]+)':").Select(m => m.Groups[1].Value);
+        Assert.Equal(LibraryPresets.All.Where(p => p.Group == LibraryGroup.Novedades).Select(p => p.Key).Order(), pickers.Order());
+    }
+
+    // ---- The page's script, run for real (Jint) ----
+
+    private static string Script() => Regex.Match(Html.Value, @"<script type=""text/javascript"">(.*?)</script>", RegexOptions.Singleline).Groups[1].Value;
+
+    /// <summary>An engine with the page's pure helpers loaded (the <c>// &lt;pure&gt;</c> block), as <c>PortalitoConfig</c>.</summary>
+    private static Engine Pure()
+    {
+        var block = Regex.Match(Script(), @"// <pure>(.*?)// </pure>", RegexOptions.Singleline);
+        Assert.True(block.Success, "the page's script lost its <pure> block");
+        return new Engine().Execute(block.Groups[1].Value);
+    }
+
+    private static string EnvExample() => File.ReadAllText(Path.Combine(RepoRoot(), ".env.example"));
+
+    [Fact]
+    public void The_whole_page_script_parses()
+        => Engine.PrepareScript(Script()); // a syntax error would leave the page dead in Jellyfin
+
+    [Fact]
+    public void Importing_env_example_gives_every_setting_its_default()
+    {
+        var engine = Pure();
+        engine.SetValue("text", EnvExample());
+        var pairs = engine.Evaluate("JSON.stringify(PortalitoConfig.parseEnv(text))").AsString();
+        var values = System.Text.Json.JsonSerializer.Deserialize<string[][]>(pairs)!.ToDictionary(p => p[0], p => p[1]);
+        var defaults = new PluginConfiguration();
+
+        // Trailing "# comments" are never part of a value: that turned libraries off and switched some off by name.
+        Assert.All(values, kv => Assert.DoesNotContain(" #", kv.Value));
+        Assert.Equal("true", values["PORTALITO_LIBRARIES_ENABLED"]);
+        Assert.Equal(string.Empty, values["PORTALITO_DISABLED_LIBRARIES"]);
+        Assert.Equal(string.Empty, values["PORTALITO_CATEGORY_LIBRARIES"]);
+        Assert.Equal(string.Empty, values["PORTALITO_RECENT_MOVIES_CATALOG"]);
+        Assert.Equal(defaults.FeaturedRows, values["PORTALITO_FEATURED_ROWS"]);
+        foreach (var bool_ in typeof(PluginConfiguration).GetProperties().Where(p => p.PropertyType == typeof(bool) && p.CanWrite))
+        {
+            var key = engine.Evaluate($"PortalitoConfig.envKey('{bool_.Name}')").AsString();
+            if (values.TryGetValue(key, out var value) && value.Length > 0)
+            {
+                Assert.Equal((bool)bool_.GetValue(defaults)!, engine.Evaluate($"PortalitoConfig.parseBool('{value}', false)").AsBoolean());
+            }
+        }
+    }
+
+    [Fact]
+    public void Export_writes_the_keys_env_example_uses()
+    {
+        var engine = Pure();
+        var keys = Regex.Matches(EnvExample(), @"^(PORTALITO_\w+)=", RegexOptions.Multiline).Select(m => m.Groups[1].Value).ToHashSet();
+
+        Assert.All(Registry(), f => Assert.Contains(engine.Evaluate($"PortalitoConfig.envKey('{f.Id}')").AsString(), keys));
+    }
+
+    [Theory]
+    [InlineData("value   # a comment", "value")]
+    [InlineData("pa#ss", "pa#ss")]
+    [InlineData("\"a # b\"", "a # b")]
+    [InlineData("'x y'  # note", "x y")]
+    [InlineData("", "")]
+    [InlineData("             # blank, with a comment", "")]
+    public void Env_values_lose_comments_and_quotes(string raw, string expected)
+    {
+        var engine = Pure();
+        engine.SetValue("raw", raw);
+        Assert.Equal(expected, engine.Evaluate("PortalitoConfig.envValue(raw)").AsString());
+    }
+
+    [Fact]
+    public void A_blank_imported_boolean_means_its_default()
+    {
+        var engine = Pure();
+        Assert.True(engine.Evaluate("PortalitoConfig.parseBool('', true)").AsBoolean());
+        Assert.False(engine.Evaluate("PortalitoConfig.parseBool('', false)").AsBoolean());
+        Assert.False(engine.Evaluate("PortalitoConfig.parseBool('false', true)").AsBoolean());
+        Assert.True(engine.Evaluate("PortalitoConfig.parseBool('Yes', false)").AsBoolean());
+    }
+
+    [Fact]
+    public void Catalogs_parse_and_resolve_as_the_server_does()
+    {
+        var engine = Pure();
+        Assert.Equal("[{\"code\":\"a\",\"label\":\"Uno\"},{\"code\":\"b\",\"label\":\"Dos\"}]", engine.Evaluate("JSON.stringify(PortalitoConfig.parseCatalogs('a:Uno, :NoCode, nolabel:, plain\\nb:Dos'))").AsString());
+
+        // A code match wins over a label match, as RecentLibraries.FindCatalog does.
+        var list = "PortalitoConfig.parseCatalogs('series:Foo, anime:series')";
+        Assert.Equal("series", engine.Evaluate($"PortalitoConfig.findCatalog({list}, 'SERIES').code").AsString());
+        Assert.Equal("series", engine.Evaluate($"PortalitoConfig.findCatalog({list}, 'foo').code").AsString());
+        Assert.True(engine.Evaluate($"PortalitoConfig.findCatalog({list}, 'nada')").IsNull());
+    }
+
+    [Fact]
+    public void Checkboxes_keep_disabled_keys_the_page_does_not_show()
+    {
+        var engine = Pure();
+        var merged = engine.Evaluate("PortalitoConfig.mergeDisabled('Genre-Horror, future-key', ['genre-horror', 'genre-action'], ['genre-action'])").AsString();
+
+        Assert.Equal("future-key,genre-action", merged);
+        Assert.Equal("[\"genre-horror\",\"x\"]", engine.Evaluate("JSON.stringify(PortalitoConfig.disabledKeys('Genre-Horror; x'))").AsString());
+    }
+
+    [Fact]
+    public void Page_defaults_match_the_settings_defaults()
+    {
+        var map = Regex.Match(Html.Value, @"var defaults = \{(.*?)\};").Groups[1].Value;
+        var pageDefaults = Regex.Matches(map, @"(\w+): (true|false|'\w+')").ToDictionary(m => m.Groups[1].Value, m => m.Groups[2].Value.Trim('\''));
+        var config = new PluginConfiguration();
+
+        foreach (var (id, type) in Registry().Where(f => f.Type == "bool"))
+        {
+            var expected = (bool)typeof(PluginConfiguration).GetProperty(id)!.GetValue(config)!;
+            Assert.Equal(expected, pageDefaults.TryGetValue(id, out var v) && v == "true");
+        }
+
+        Assert.Equal(config.PlaybackSource, pageDefaults[nameof(PluginConfiguration.PlaybackSource)]);
+    }
+
+    [Fact]
+    public void Playback_source_options_are_the_modes()
+    {
+        var select = Regex.Match(Html.Value, @"<select id=""PlaybackSource"".*?</select>", RegexOptions.Singleline).Value;
+        var options = Regex.Matches(select, @"<option value=""(\w+)""").Select(m => m.Groups[1].Value);
+
+        Assert.Equal(Enum.GetNames<PlaybackSourceMode>().Order(), options.Order());
+    }
+
+    private static string RepoRoot()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            if (File.Exists(Path.Combine(dir.FullName, ".env.example")))
+            {
+                return dir.FullName;
+            }
+        }
+
+        throw new InvalidOperationException(".env.example not found above " + AppContext.BaseDirectory);
     }
 }

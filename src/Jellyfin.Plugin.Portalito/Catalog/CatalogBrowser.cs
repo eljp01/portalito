@@ -142,6 +142,19 @@ public sealed class CatalogBrowser
         return PortalJson.Objects(response["assetList"]).ToArray();
     }
 
+    /// <summary>One page (<see cref="ListingSize"/> titles, newest first) of one year of a catalog.</summary>
+    public async Task<IReadOnlyList<JsonObject>> ListPageAsync(PortalClient portal, string catalogCode, int year, int page, CancellationToken cancellationToken)
+    {
+        var parentId = await ParentIdAsync(portal, catalogCode, cancellationToken).ConfigureAwait(false);
+        var response = (await portal.FilterByContentAsync(
+            parentId,
+            year: year.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            page: page,
+            size: ListingSize,
+            cancellationToken: cancellationToken).ConfigureAwait(false)).Require();
+        return PortalJson.Objects(response["assetList"]).ToArray();
+    }
+
     /// <summary>
     /// One catalog's best-rated recent titles: the newest <see cref="TopRatedPages"/> pages, deduped and sorted by
     /// <c>score</c> descending (ties keep the portal's newest-first order), capped at <see cref="ListingSize"/>. The

@@ -20,35 +20,43 @@ public sealed class FollowWriter
     }
 
     /// <summary>Writes the show into <see cref="FollowFiles.ShowFolder"/>, deleting <paramref name="previousFolder"/> if the show moved.</summary>
-    public async Task<bool> WriteAsync(MirrorShow show, Func<string, string, string> playUrl, string? previousFolder, CancellationToken cancellationToken)
+    public Task<bool> WriteAsync(MirrorShow show, Func<string, string, string> playUrl, string? previousFolder, CancellationToken cancellationToken)
     {
-        var folder = FollowFiles.ShowFolder(show.Name, show.ShowId);
-        var changed = previousFolder is not null && previousFolder != folder && Delete(previousFolder);
-        var showDir = Path.Combine(_root, folder);
-        Directory.CreateDirectory(showDir);
+        var images = FollowFiles.ShowImages(show).Concat(show.Episodes
+            .Where(e => e.ImageUrl is not null && e.ImageUrl != show.PosterUrl)
+            .Select(e => (FollowFiles.EpisodePath(e) + "-thumb", e.ImageUrl!)));
+        return WriteFolderAsync(FollowFiles.ShowFolder(show.Name, show.ShowId), FollowFiles.TextFiles(show, playUrl), images, previousFolder, cancellationToken);
+    }
 
-        var files = FollowFiles.TextFiles(show, playUrl);
+    /// <summary>
+    /// Writes one title's folder: its text files (by path relative to the folder) and images (by path without extension),
+    /// deleting <paramref name="previousFolder"/> if the title moved, and removing what no longer belongs there.
+    /// </summary>
+    public async Task<bool> WriteFolderAsync(
+        string folder,
+        IReadOnlyDictionary<string, string> files,
+        IEnumerable<(string Name, string Url)> imageUrls,
+        string? previousFolder,
+        CancellationToken cancellationToken)
+    {
+        var changed = previousFolder is not null && previousFolder != folder && Delete(previousFolder);
+        var dir = Path.Combine(_root, folder);
+        Directory.CreateDirectory(dir);
+
         foreach (var (relative, content) in files)
         {
-            changed |= WriteIfChanged(Path.Combine(showDir, relative), content);
+            changed |= WriteIfChanged(Path.Combine(dir, relative), content);
         }
 
         // Images are fetched once: an existing poster/thumb is kept, a failed fetch is retried on the next refresh.
         var images = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var (name, url) in FollowFiles.ShowImages(show))
+        foreach (var (name, url) in imageUrls)
         {
             images.Add(name);
-            changed |= await ImageAsync(Path.Combine(showDir, name), url, cancellationToken).ConfigureAwait(false);
+            changed |= await ImageAsync(Path.Combine(dir, name), url, cancellationToken).ConfigureAwait(false);
         }
 
-        foreach (var episode in show.Episodes.Where(e => e.ImageUrl is not null && e.ImageUrl != show.PosterUrl))
-        {
-            var thumb = FollowFiles.EpisodePath(episode) + "-thumb";
-            images.Add(thumb);
-            changed |= await ImageAsync(Path.Combine(showDir, thumb), episode.ImageUrl!, cancellationToken).ConfigureAwait(false);
-        }
-
-        return RemoveStale(showDir, files.Keys.ToHashSet(StringComparer.Ordinal), images) | changed;
+        return RemoveStale(dir, files.Keys.ToHashSet(StringComparer.Ordinal), images) | changed;
     }
 
     /// <summary>Deletes a show's folder; returns whether there was one.</summary>

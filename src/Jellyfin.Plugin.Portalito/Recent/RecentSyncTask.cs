@@ -1,0 +1,1009 @@
+using System.Globalization;
+using System.Text.Json.Nodes;
+using System.Xml.Linq;
+using Jellyfin.Data;
+using Jellyfin.Data.Enums;
+using Jellyfin.Database.Implementations.Entities;
+using Jellyfin.Database.Implementations.Enums;
+using Jellyfin.Plugin.Portalito.Catalog;
+using Jellyfin.Plugin.Portalito.Configuration;
+using Jellyfin.Plugin.Portalito.Following;
+using Jellyfin.Plugin.Portalito.Live;
+using Jellyfin.Plugin.Portalito.Metadata;
+using Jellyfin.Plugin.Portalito.Portal;
+using MediaBrowser.Common.Configuration;
+using MediaBrowser.Controller.Channels;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Providers;
+using MediaBrowser.Model.Channels;
+using MediaBrowser.Model.IO;
+using MediaBrowser.Model.Tasks;
+using Microsoft.Extensions.Logging;
+
+namespace Jellyfin.Plugin.Portalito.Recent;
+
+/// <summary>
+/// Keeps the visible "Novedades" libraries holding the configured catalogs' newest released titles, so they reach
+/// Jellyfin's "Recently added" home rows -- which, like Next Up, only read libraries, never channels:
+/// <list type="bullet">
+/// <item><b>Películas</b>: the <see cref="RecentPlanner.TitlesPerLibrary"/> newest released movies of
+/// <c>RecentMoviesCatalog</c>, one folder each (.strm, .nfo dated by release, images; TMDB fills blanks and adds art).</item>
+/// <item><b>Series</b> and <b>Anime</b>: the <see cref="RecentPlanner.ShowsPerLibrary"/> newest released shows of
+/// <c>RecentSeriesCatalog</c> / <c>RecentAnimeCatalog</c>, each with all its episodes, written like a "Siguiendo" show
+/// (<see cref="ShowMirror"/>) and dated by its latest release.</item>
+/// </list>
+/// A title someone is watching, finished or marked favorite lately stays after dropping out of the newest, so nobody's
+/// progress vanishes. Each library is created on first use, shared with whoever can open the channel, and scanned when
+/// its files changed. Playback goes through Jellyfin's own streaming, as for "Siguiendo" (<see cref="FollowPlaybackFilter"/>).
+/// </summary>
+public sealed class RecentSyncTask : IScheduledTask
+{
+    private readonly IChannelManager _channels;
+    private readonly ILibraryManager _library;
+    private readonly IUserManager _users;
+    private readonly IUserViewManager _views;
+    private readonly IUserDataManager _userData;
+    private readonly IApplicationPaths _paths;
+    private readonly IFileSystem _fileSystem;
+    private readonly IPortalitoServicesProvider _services;
+    private readonly RuntimeStore _runtimes;
+    private readonly LibraryCleaner _cleaner;
+    private readonly ILogger<RecentSyncTask> _logger;
+
+    public RecentSyncTask(
+        IChannelManager channels,
+        ILibraryManager library,
+        IUserManager users,
+        IUserViewManager views,
+        IUserDataManager userData,
+        IApplicationPaths paths,
+        IFileSystem fileSystem,
+        IPortalitoServicesProvider services,
+        RuntimeStore runtimes,
+        LibraryCleaner cleaner,
+        ILogger<RecentSyncTask> logger)
+    {
+        _channels = channels;
+        _library = library;
+        _users = users;
+        _views = views;
+        _userData = userData;
+        _paths = paths;
+        _fileSystem = fileSystem;
+        _services = services;
+        _runtimes = runtimes;
+        _cleaner = cleaner;
+        _logger = logger;
+    }
+
+    public string Name => "Sincronizar Portalito · Novedades";
+
+    public string Key => "PortalitoRecentSync";
+
+    public string Description => "Mantiene las bibliotecas de inicio de Portalito (Novedades, géneros, series y plataformas) para las filas \"Agregado recientemente\", y quita las que se desactivaron.";
+
+    public string Category => "Portalito";
+
+    // Daily, at night: a full run is thousands of portal calls (every show's episodes, every row's searches), and what
+    // it brings -- the day's new titles and episodes -- doesn't need more (owner decision 2026-12-01). Run it by hand
+    // (Scheduled Tasks) to fill new libraries right away.
+    public IEnumerable<TaskTriggerInfo> GetDefaultTriggers() => new[]
+    {
+        new TaskTriggerInfo { Type = TaskTriggerInfoType.DailyTrigger, TimeOfDayTicks = TimeSpan.FromHours(4).Ticks },
+    };
+
+    /// <summary>
+    /// How old a show's files may be before a run refetches its episodes: under a day, so the daily run refreshes every
+    /// show (a run that started a little later than the last one still counts it as due).
+    /// </summary>
+    private static readonly TimeSpan ShowRefresh = TimeSpan.FromHours(20);
+
+    /// <summary>Up to this many titles in a library built from a row (where a browsing row stops at 60).</summary>
+    public const int CategoryCap = 150;
+
+    /// <summary>TMDB pages (of 20) a category library reads: enough for <see cref="CategoryCap"/> after the titles the portal lacks.</summary>
+    private const int SeriesPages = 8;
+
+    private const int MoviePages = 10;
+
+    // A row browser for libraries that define their own rows when no Destacado rows are configured (services.Discovery
+    // is null then); kept across runs for its title-match cache, rebuilt if the TMDB client changes.
+    private Catalog.DiscoveryBrowser? _ownBrowser;
+
+    /// <summary>The titles a library should hold now: movies, or series seasons (each with its release day, if known).</summary>
+    private sealed record Titles(IReadOnlyList<RecentMovie> Movies, IReadOnlyList<(string SeasonId, DateTime? Released)> Seasons);
+
+    /// <summary>
+    /// One library this task keeps: where it lives, what it's called, and where its titles come from. A null
+    /// <see cref="Titles"/> means "can't tell right now" (the library stays as it was). <see cref="GuardPartial"/>: a
+    /// list far shorter than the library is taken as cut short (a Destacado row whose searches partly failed) -- not for
+    /// a ranked library, whose size changes by design.
+    /// </summary>
+    private sealed record Target(
+        string Key,
+        MirrorLibrarySpec Spec,
+        string Root,
+        string StoreName,
+        bool Shows,
+        string Source,
+        int ShowCap,
+        bool DatedByEpisodes,
+        bool GuardPartial,
+        Func<PortalitoServices, CancellationToken, Task<Titles?>> Fetch,
+        string? LiveFolder = null);
+
+    public async Task ExecuteAsync(IProgress<double> progress, CancellationToken cancellationToken)
+    {
+        if (Plugin.Instance?.Configuration is not { } config)
+        {
+            return;
+        }
+
+        // Libraries switched off go first -- and even when nothing is left on. A failure there never stops the sync.
+        try
+        {
+            await _cleaner.RemoveTurnedOffAsync(config).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Novedades: couldn't remove the libraries switched off; trying again on the next run");
+        }
+
+        var planned = RecentLibraries.Plan(config, _paths.DataPath);
+        foreach (var skipped in planned.Where(p => p.Enabled && p.Problem is not null && p.Group == LibraryGroup.Custom))
+        {
+            _logger.LogWarning("Novedades: the custom library {Library} can't be built ({Problem})", skipped.Name, skipped.Problem);
+        }
+
+        if (!planned.Any(p => p.Active))
+        {
+            _logger.LogDebug("Novedades: no library set up");
+            return;
+        }
+
+        PortalitoServices services;
+        try
+        {
+            services = _services.Get();
+        }
+        catch (PortalException ex)
+        {
+            _logger.LogInformation("Novedades: the plugin isn't configured yet ({Reason})", ex.Message);
+            return;
+        }
+
+        var channels = await _channels.GetChannelsInternalAsync(new ChannelQuery()).ConfigureAwait(false);
+        if (channels.Items.FirstOrDefault(c => c.Name == "Portalito VOD") is not { } channel)
+        {
+            _logger.LogInformation("Novedades: the Portalito VOD channel isn't registered yet");
+            return;
+        }
+
+        var targets = Targets(services, planned.Where(p => p.Active).ToList());
+        var mirror = new ShowMirror(_runtimes, _logger, "Novedades", ShowRefresh);
+        for (var i = 0; i < targets.Count; i++)
+        {
+            var target = targets[i];
+            var done = i; // Progress<T> may report after the loop moved on
+
+            var share = new Progress<double>(p => progress.Report((100.0 * done + p) / targets.Count));
+            // Held while the library is written, so switching it off mid-sync removes it once the sync is done with it.
+            var gate = LibraryCleaner.Lock(target.Spec.MarkerFile);
+            await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                if (StillWanted(target.Key))
+                {
+                    await (target.LiveFolder is { } folder
+                        ? SyncLiveAsync(services, channel.Id, target, folder, cancellationToken)
+                        : SyncAsync(services, mirror, channel.Id, target, share, cancellationToken)).ConfigureAwait(false);
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // One library failing (a portal outage, a full disk) leaves the others to run.
+                _logger.LogError(ex, "Novedades: the {Library} library couldn't be synced; trying again on the next run", target.Spec.Name);
+            }
+            finally
+            {
+                gate.Release();
+            }
+        }
+
+        await PlaceLibrariesAsync(targets).ConfigureAwait(false);
+        progress.Report(100);
+    }
+
+    /// <summary>
+    /// The order the plugin's libraries take in each user's library list -- and so in their home screen's rows -- when
+    /// they first appear: after the server's own libraries, in <see cref="LibraryPresets.All"/>'s order, then the custom ones
+    /// (owner decision 2026-12-01). A user who reorders them keeps their order.
+    /// </summary>
+    private async Task PlaceLibrariesAsync(IReadOnlyList<Target> targets)
+    {
+        var ours = targets
+            .Select(t => new FollowLibrary(_library, _users, _logger, t.Spec).Find(t.Root)?.Id)
+            .OfType<Guid>()
+            .ToList();
+        if (ours.Count == 0)
+        {
+            return;
+        }
+
+        var placed = 0;
+        foreach (var user in FollowLibrary.AllUsers(_users))
+        {
+            var displayed = _views.GetUserViews(new MediaBrowser.Model.Library.UserViewQuery { User = user }).Select(v => v.Id).ToList();
+            if (RecentLibraries.Order(displayed, user.GetPreferenceValues<Guid>(PreferenceKind.OrderedViews), ours) is { } order)
+            {
+                user.SetPreference(PreferenceKind.OrderedViews, order);
+                await _users.UpdateUserAsync(user).ConfigureAwait(false);
+                placed++;
+            }
+        }
+
+        if (placed > 0)
+        {
+            _logger.LogInformation("Novedades: placed new libraries after the server's own for {Users} users", placed);
+        }
+    }
+
+    /// <summary>Whether the library <paramref name="key"/> is still switched on (and buildable) in the latest saved settings.</summary>
+    private bool StillWanted(string key)
+        => Plugin.Instance?.Configuration is { } now
+           && RecentLibraries.Plan(now, _paths.DataPath).Any(p => p.Key == key && p.Active);
+
+    /// <summary>The libraries to keep, in <see cref="RecentLibraries.Plan"/>'s order, with where their titles come from.</summary>
+    private List<Target> Targets(PortalitoServices services, IReadOnlyList<PlannedLibrary> active)
+    {
+        var targets = new List<Target>();
+        var browser = Browser(services);
+        foreach (var library in active)
+        {
+            var spec = library.Spec!;
+            var root = library.Root!;
+            var store = RecentLibraries.StoreOf(spec.MarkerFile);
+            if (library.LiveFolder is { } liveFolder)
+            {
+                targets.Add(new Target(library.Key, spec, root, store, false, liveFolder, 0, DatedByEpisodes: false, GuardPartial: false, (_, _) => Task.FromResult<Titles?>(null), liveFolder));
+                continue;
+            }
+
+            if (library.Catalog is { } catalog)
+            {
+                var minVotes = library.Key == LibraryPresets.NovedadesAnime ? RecentPlanner.MinVotesAnime : RecentPlanner.MinVotes;
+                var shows = library.Shows;
+                targets.Add(new Target(library.Key, spec, root, store, shows, catalog, RecentPlanner.ShowsPerLibrary, DatedByEpisodes: false, GuardPartial: false, (s, ct) => NewestAsync(s, catalog, shows, minVotes, ct)));
+                continue;
+            }
+
+            if (library.Row is not { } row || browser is null)
+            {
+                _logger.LogWarning("Novedades: the {Library} library needs the TMDB key", library.Name);
+                continue;
+            }
+
+            // The library reads more of the TMDB list than the browsing row does.
+            var series = library.Shows;
+            var parameters = new Dictionary<string, string>(row.Params, StringComparer.OrdinalIgnoreCase) { ["pages"] = (series ? SeriesPages : MoviePages).ToString(CultureInfo.InvariantCulture) };
+            var definition = new FeaturedRow(row.Label, row.Source, parameters);
+            targets.Add(new Target(
+                library.Key,
+                spec,
+                root,
+                store,
+                series,
+                row.Label,
+                CategoryCap,
+                DatedByEpisodes: true,
+                GuardPartial: true,
+                (s, ct) => RowAsync(s, browser, definition, series, ct)));
+        }
+
+        return targets;
+    }
+
+    /// <summary>
+    /// A Novedades library's titles: the best-rated of the catalog's recent releases (<see cref="RecentPlanner.TopRated{T}"/>),
+    /// each dated by its place so the "Recently added" row lists them best-rated first. Without a TMDB key there are no
+    /// ratings: then simply the newest releases, dated by release.
+    /// </summary>
+    private async Task<Titles?> NewestAsync(PortalitoServices services, string catalogName, bool shows, int minVotes, CancellationToken cancellationToken)
+    {
+        if (RecentLibraries.FindCatalog(services.Catalogs.Entries, catalogName) is not { } catalog)
+        {
+            _logger.LogWarning("Novedades: no catalog called \"{Catalog}\" in the Catalogs setting", catalogName);
+            return null;
+        }
+
+        var today = DateTime.Now;
+        var since = today.Date.AddDays(-RecentPlanner.RankWindowsDays[^1]);
+        var listing = await ListingAsync(services, catalog.Code, since, cancellationToken).ConfigureAwait(false);
+        if (shows)
+        {
+            var seasons = RecentPlanner.NewestSeasons(listing, today);
+            if (services.Tmdb is not { } tmdb)
+            {
+                return new Titles(Array.Empty<RecentMovie>(), seasons.Select(c => (c.SeasonId, (DateTime?)c.Released)).ToList());
+            }
+
+            var rated = await RateAsync(seasons.Where(c => c.Released.Date > since).ToList(), c => new TitleQuery(c.Name, c.Alias, c.Released.Year, IsSeries: true, c.ImdbId), c => c.Released, tmdb, cancellationToken).ConfigureAwait(false);
+
+            // Room for seasons of one show and for seasons the portal can't place: the library itself stops at ShowsPerLibrary.
+            var best = RecentPlanner.TopRated(rated, today, minVotes, RecentPlanner.MinFill, RecentPlanner.ShowsPerLibrary * 3 / 2);
+            return new Titles(Array.Empty<RecentMovie>(), best.Select((c, rank) => (c.SeasonId, (DateTime?)RecentPlanner.RankAdded(today, rank))).ToList());
+        }
+
+        var movies = RecentPlanner.NewestMovies(listing, today, int.MaxValue, Runtime);
+        if (services.Tmdb is null)
+        {
+            return new Titles(movies.Take(RecentPlanner.TitlesPerLibrary).ToList(), Array.Empty<(string, DateTime?)>());
+        }
+
+        var enriched = await WithTmdbAsync(services, movies.Where(m => m.Released.Date > since).ToList(), cancellationToken).ConfigureAwait(false);
+        var top = RecentPlanner.TopRated(
+            enriched.Select(m => new Rated<RecentMovie>(m, m.Released, m.Votes is > 0 ? m.Rating : null, m.Votes)).ToList(),
+            today,
+            minVotes,
+            RecentPlanner.MinFill,
+            RecentPlanner.TitlesPerLibrary);
+        return new Titles(top.Select((m, rank) => m with { Added = RecentPlanner.RankAdded(today, rank) }).ToList(), Array.Empty<(string, DateTime?)>());
+    }
+
+    /// <summary>TMDB's rating and vote count for each candidate (none for one TMDB doesn't know or won't answer for).</summary>
+    private async Task<IReadOnlyList<Rated<T>>> RateAsync<T>(IReadOnlyList<T> candidates, Func<T, TitleQuery> query, Func<T, DateTime> released, TmdbClient tmdb, CancellationToken cancellationToken)
+    {
+        using var slots = new SemaphoreSlim(TmdbConcurrency);
+        return await Task.WhenAll(candidates.Select(async c =>
+        {
+            await slots.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                var info = await tmdb.LookupAsync(query(c), cancellationToken).ConfigureAwait(false);
+                return new Rated<T>(c, released(c), info?.Rating, info?.Votes);
+            }
+            catch (Exception ex) when (ex is HttpRequestException or System.Text.Json.JsonException || (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested))
+            {
+                return new Rated<T>(c, released(c), null, null);
+            }
+            finally
+            {
+                slots.Release();
+            }
+        })).ConfigureAwait(false);
+    }
+
+    /// <summary>The row browser category libraries use: Destacado's, else one of the task's own (needs the TMDB key).</summary>
+    private DiscoveryBrowser? Browser(PortalitoServices services)
+    {
+        if (services.Discovery is { } discovery)
+        {
+            return discovery;
+        }
+
+        if (services.Tmdb is not { } tmdb)
+        {
+            return null;
+        }
+
+        if (_ownBrowser is null || !ReferenceEquals(_ownTmdb, tmdb))
+        {
+            _ownBrowser = new DiscoveryBrowser(tmdb, TimeProvider.System, Array.Empty<FeaturedRow>());
+            _ownTmdb = tmdb;
+        }
+
+        return _ownBrowser;
+    }
+
+    private TmdbClient? _ownTmdb;
+
+    /// <summary>A row's portal titles (a category library): its series seasons in row order, or its released movies.</summary>
+    private async Task<Titles?> RowAsync(PortalitoServices services, DiscoveryBrowser browser, FeaturedRow definition, bool series, CancellationToken cancellationToken)
+    {
+        IReadOnlyList<RowTitle> row;
+        try
+        {
+            row = await browser.RowAsync(services.Portal, definition, CategoryCap, TmdbLists.MaxLibraryPages, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is PortalException or HttpRequestException or System.Text.Json.JsonException
+                                   || (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested))
+        {
+            _logger.LogWarning("Novedades: the row \"{Row}\" couldn't be built ({Reason})", definition.Label, ex.Message);
+            return null;
+        }
+
+        var items = row.Select(t => t.Item).ToList();
+        return series
+            ? new Titles(Array.Empty<RecentMovie>(), items.Where(RecentPlanner.IsSeries).Select(i => (PortalJson.Str(i["contentId"])!, RecentPlanner.Released(i))).Where(s => VodItemId.IsSafePart(s.Item1)).ToList())
+            : new Titles(items.Where(i => !RecentPlanner.IsSeries(i)).Select(i => RecentPlanner.Movie(i, Runtime)).OfType<RecentMovie>().Where(m => m.Released.Date <= DateTime.Now.Date).ToList(), Array.Empty<(string, DateTime?)>());
+    }
+
+    private async Task SyncAsync(PortalitoServices services, ShowMirror mirror, Guid channelId, Target target, IProgress<double> progress, CancellationToken cancellationToken)
+    {
+        var root = target.Root;
+        var host = new FollowLibrary(_library, _users, _logger, target.Spec);
+        if (host.RootProblem(root) is { } problem)
+        {
+            _logger.LogError("Novedades: the folder {Root} can't be used ({Problem}); fix it in the plugin settings", root, problem);
+            return;
+        }
+
+        // A library left on a folder that moved is the cleaner's (it deletes its files too).
+        Directory.CreateDirectory(root);
+        var marker = Path.Combine(root, target.Spec.MarkerFile);
+        if (!File.Exists(marker))
+        {
+            File.WriteAllText(marker, RecentLibraries.MarkerText);
+        }
+
+        var library = host.Find(root);
+        var usersChanged = library is null ? 0 : await host.HideAndShareAsync(library.Id, channelId).ConfigureAwait(false);
+        var watched = library is null ? new HashSet<string>(StringComparer.Ordinal) : InUse(library, target.Shows);
+        progress.Report(5);
+
+        var titles = await target.Fetch(services, cancellationToken).ConfigureAwait(false);
+        if (titles is null || (target.Shows ? titles.Seasons.Count : titles.Movies.Count) == 0)
+        {
+            // An empty answer is a portal glitch far more often than an empty catalog: deleting everything would empty the row.
+            if (titles is not null)
+            {
+                _logger.LogWarning("Novedades: {Source} listed nothing for {Library} right now; leaving the library as it was", target.Source, target.Spec.Name);
+            }
+
+            return;
+        }
+
+        var writer = new FollowWriter(root, (url, ct) => ShowMirror.DownloadAsync(services, url, ct));
+        var synced = target.Shows
+            ? await SyncShowsAsync(services, mirror, writer, target, titles.Seasons, watched, progress, cancellationToken).ConfigureAwait(false)
+            : await SyncMoviesAsync(services, writer, target, titles.Movies, watched, progress, cancellationToken).ConfigureAwait(false);
+        var changed = synced.Changed;
+
+        if (!StillWanted(target.Key))
+        {
+            return; // switched off while its titles were being fetched or written: the cleaner removes it
+        }
+
+        // Jellyfin skips an empty library folder and never gives it an item, so the library is created once it has titles.
+        if (library is null)
+        {
+            if (!Directory.EnumerateDirectories(root).Any())
+            {
+                return;
+            }
+
+            if ((library = await host.EnsureAsync(root).ConfigureAwait(false)) is null)
+            {
+                _logger.LogWarning("Novedades: the library at {Root} couldn't be created", root);
+                return;
+            }
+
+            usersChanged = await host.HideAndShareAsync(library.Id, channelId).ConfigureAwait(false);
+            changed = true;
+        }
+
+        var kind = target.Shows ? BaseItemKind.Series : BaseItemKind.Movie;
+        var indexed = _library.GetItemList(new InternalItemsQuery { IncludeItemTypes = new[] { kind }, AncestorIds = new[] { library.Id } }).Count;
+        if (changed || indexed < synced.Titles)
+        {
+            await host.ScanAsync(library, new DirectoryService(_fileSystem), cancellationToken).ConfigureAwait(false);
+            if (target.Shows)
+            {
+                await host.RepairSeriesKeysAsync(library, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        _logger.LogInformation(
+            "Novedades: {Library} holds {Titles} titles from {Source}{Changed}, plus {Kept} older ones someone is watching{Partial}; {Users} users updated",
+            target.Spec.Name,
+            synced.Titles,
+            target.Source,
+            changed ? " (files updated)" : string.Empty,
+            synced.Kept,
+            synced.Partial ? " (the list looked cut short, so nothing was removed)" : string.Empty,
+            usersChanged);
+        progress.Report(100);
+    }
+
+    // ---- live TV ----
+
+    /// <summary>
+    /// An "En vivo" library: the channels of the channel's "TV en vivo" folder <paramref name="folder"/>, one .strm each
+    /// (<see cref="LiveFiles"/>), in the folder's order, with a wide card drawn from the channel's logo. A folder the portal
+    /// doesn't list right now (or an empty answer) leaves the library as it was.
+    /// </summary>
+    private async Task SyncLiveAsync(PortalitoServices services, Guid channelId, Target target, string folder, CancellationToken cancellationToken)
+    {
+        var root = target.Root;
+        var host = new FollowLibrary(_library, _users, _logger, target.Spec);
+        if (host.RootProblem(root) is { } problem)
+        {
+            _logger.LogError("Novedades: the folder {Root} can't be used ({Problem}); fix it in the plugin settings", root, problem);
+            return;
+        }
+
+        Directory.CreateDirectory(root);
+        var marker = Path.Combine(root, target.Spec.MarkerFile);
+        if (!File.Exists(marker))
+        {
+            File.WriteAllText(marker, RecentLibraries.MarkerText);
+        }
+
+        var library = host.Find(root);
+        var usersChanged = library is null ? 0 : await host.HideAndShareAsync(library.Id, channelId).ConfigureAwait(false);
+        if (await LiveChannelsAsync(services, folder, cancellationToken).ConfigureAwait(false) is not { Count: > 0 } channels)
+        {
+            return;
+        }
+
+        var today = DateTime.Now;
+        var wanted = new HashSet<string>(StringComparer.Ordinal);
+        var changed = false;
+        foreach (var channel in channels.Where(c => VodItemId.IsSafePart(c.Code)))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var stem = LiveFiles.Stem(channel);
+            if (!wanted.Add(stem))
+            {
+                continue;
+            }
+
+            changed |= WriteIfChanged(Path.Combine(root, stem + ".strm"), LiveFiles.Strm(channel, services.Signer.LivePlayUrl));
+            changed |= WriteIfChanged(Path.Combine(root, stem + ".nfo"), LiveFiles.Nfo(channel, folder, RecentPlanner.RankAdded(today, wanted.Count - 1)));
+            var card = Path.Combine(root, stem + ".jpg");
+            if (!File.Exists(card))
+            {
+                var logo = channel.PosterUrl is { } url ? await TryDownloadAsync(services, url, cancellationToken).ConfigureAwait(false) : null;
+                var square = Collage.CollageRenderer.RenderCard(logo, channel.Name, Collage.CollageRenderer.SquareSize, Collage.CollageRenderer.SquareSize);
+                var wide = Collage.CollageRenderer.RenderCard(logo, channel.Name);
+                await File.WriteAllBytesAsync(Path.Combine(root, stem + LiveFiles.ThumbSuffix + ".jpg"), wide, cancellationToken).ConfigureAwait(false);
+                await File.WriteAllBytesAsync(card, square, cancellationToken).ConfigureAwait(false);
+                changed = true;
+            }
+        }
+
+        foreach (var stale in LiveFiles.Stale(Directory.EnumerateFiles(root).Select(Path.GetFileName).OfType<string>().ToList(), wanted))
+        {
+            File.Delete(Path.Combine(root, stale));
+            changed = true;
+        }
+
+        if (!StillWanted(target.Key))
+        {
+            return; // switched off meanwhile: the cleaner removes it
+        }
+
+        if (library is null)
+        {
+            if ((library = await host.EnsureAsync(root).ConfigureAwait(false)) is null)
+            {
+                _logger.LogWarning("Novedades: the library at {Root} couldn't be created", root);
+                return;
+            }
+
+            usersChanged = await host.HideAndShareAsync(library.Id, channelId).ConfigureAwait(false);
+            changed = true;
+        }
+
+        var indexed = _library.GetItemList(new InternalItemsQuery { IncludeItemTypes = new[] { BaseItemKind.Video }, AncestorIds = new[] { library.Id } }).Count;
+        if (changed || indexed < wanted.Count)
+        {
+            await host.ScanAsync(library, new DirectoryService(_fileSystem), cancellationToken).ConfigureAwait(false);
+        }
+
+        _logger.LogInformation(
+            "Novedades: {Library} holds {Channels} live channels from {Folder}{Changed}; {Users} users updated",
+            target.Spec.Name,
+            wanted.Count,
+            folder,
+            changed ? " (files updated)" : string.Empty,
+            usersChanged);
+    }
+
+    /// <summary>
+    /// The channels of the "TV en vivo" folder called <paramref name="folder"/> (any case or accents), as the channel
+    /// lists them; null when the portal doesn't list that folder or can't answer right now.
+    /// </summary>
+    private async Task<IReadOnlyList<LiveChannelEntry>?> LiveChannelsAsync(PortalitoServices services, string folder, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var columnId = LiveFolders.Find(await LiveFolders.ListAsync(services, cancellationToken).ConfigureAwait(false), folder, services.Portal.AllChannelsColumnId);
+            if (columnId is null)
+            {
+                _logger.LogWarning("Novedades: the channel has no \"TV en vivo\" folder called \"{Folder}\"; its library is left as it was", folder);
+                return null;
+            }
+
+            var payload = (await services.Portal.LiveDataAsync(columnId.Value, cancellationToken: cancellationToken).ConfigureAwait(false)).Require();
+            return LiveChannelList.Parse(payload);
+        }
+        catch (PortalException ex)
+        {
+            _logger.LogWarning("Novedades: couldn't list the live folder {Folder} ({Reason}); trying again on the next run", folder, ex.Message);
+            return null;
+        }
+    }
+
+    private static async Task<byte[]?> TryDownloadAsync(PortalitoServices services, string url, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await ShowMirror.DownloadAsync(services, url, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or IOException or ArgumentException or UriFormatException || (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested))
+        {
+            return null;
+        }
+    }
+
+    private static bool WriteIfChanged(string path, string content)
+    {
+        if (File.Exists(path) && File.ReadAllText(path) == content)
+        {
+            return false;
+        }
+
+        File.WriteAllText(path, content);
+        return true;
+    }
+
+    /// <summary>
+    /// What one library's sync did: how many current titles it holds, how many watched ones it kept, whether files
+    /// changed, and whether removals were skipped because the fresh list looked cut short (<see cref="RecentPlanner.LooksPartial"/>).
+    /// </summary>
+    private readonly record struct Synced(int Titles, int Kept, bool Changed, bool Partial);
+
+    // ---- movies ----
+
+    private async Task<Synced> SyncMoviesAsync(
+        PortalitoServices services,
+        FollowWriter writer,
+        Target target,
+        IReadOnlyList<RecentMovie> movies,
+        HashSet<string> watched,
+        IProgress<double> progress,
+        CancellationToken cancellationToken)
+    {
+        var root = target.Root;
+        var newest = await WithTmdbAsync(services, movies, cancellationToken).ConfigureAwait(false);
+        progress.Report(35);
+
+        var existing = ExistingFolders(root);
+        var changed = false;
+        for (var i = 0; i < newest.Count; i++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var movie = newest[i];
+            try
+            {
+                changed |= await writer.WriteFolderAsync(
+                    RecentFiles.MovieFolder(movie),
+                    RecentFiles.TextFiles(movie, services.Signer.PlayUrl),
+                    RecentFiles.Images(movie),
+                    existing.GetValueOrDefault(movie.ContentId),
+                    cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogWarning(ex, "Novedades: couldn't write {Movie}; trying again on the next run", movie.Title);
+            }
+
+            progress.Report(35 + (50.0 * (i + 1) / newest.Count));
+        }
+
+        var wanted = newest.Select(m => m.ContentId).ToHashSet(StringComparer.Ordinal);
+        var partial = target.GuardPartial && RecentPlanner.LooksPartial(wanted.Count, existing.Count);
+        var kept = 0;
+        foreach (var (id, folder) in existing)
+        {
+            if (wanted.Contains(id))
+            {
+                continue;
+            }
+
+            if (!watched.Contains(id) && !partial)
+            {
+                changed |= writer.Delete(folder);
+                continue;
+            }
+
+            // Kept for whoever is watching it (or because the list looked cut short). Its .strm is still re-signed, in
+            // case the signing secret was rotated.
+            var strm = Path.Combine(root, folder, RecentFiles.MovieStem + ".strm");
+            var url = services.Signer.PlayUrl(id, string.Empty) + "\n";
+            if (File.Exists(strm) && File.ReadAllText(strm) != url)
+            {
+                File.WriteAllText(strm, url);
+                changed = true;
+            }
+
+            kept += watched.Contains(id) ? 1 : 0;
+        }
+
+        return new Synced(newest.Count, kept, changed, partial);
+    }
+
+    private long? Runtime(string contentId) => _runtimes.TryGet(contentId, out var known) ? known.Ticks : null;
+
+    /// <summary>How many TMDB lookups run at once (each is cached, so later runs cost almost nothing).</summary>
+    private const int TmdbConcurrency = 4;
+
+    /// <summary>
+    /// TMDB fills a blank synopsis, poster or rating and gives each movie its TMDB id (a stable key for its watch data),
+    /// a second poster to fall back on, and landscape art (backdrop, thumb, logo), which home rows and the details page
+    /// show. A failed lookup leaves that movie as the portal described it.
+    /// </summary>
+    private async Task<IReadOnlyList<RecentMovie>> WithTmdbAsync(PortalitoServices services, IReadOnlyList<RecentMovie> movies, CancellationToken cancellationToken)
+    {
+        if (services.Tmdb is not { } tmdb)
+        {
+            return movies;
+        }
+
+        using var slots = new SemaphoreSlim(TmdbConcurrency);
+        var enriched = await Task.WhenAll(movies.Select(async movie =>
+        {
+            await slots.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                if (await tmdb.LookupAsync(new TitleQuery(movie.Title, movie.OriginalTitle, movie.Year, IsSeries: false, movie.ImdbId), cancellationToken).ConfigureAwait(false) is not { } info)
+                {
+                    return movie;
+                }
+
+                var art = info.Id is { } id ? await tmdb.MovieArtworkAsync(id, cancellationToken).ConfigureAwait(false) : null;
+                return movie with
+                {
+                    Plot = movie.Plot ?? info.Overview,
+                    PosterUrl = movie.PosterUrl ?? info.PosterUrl,
+                    PosterFallbackUrl = info.PosterUrl,
+                    // TMDB's rating wins over the portal's score, as in Destacado: one scale, and the one a ranked library uses.
+                    Rating = (float?)info.Rating ?? movie.Rating,
+                    Votes = info.Votes,
+                    TmdbId = info.Id,
+                    BackdropUrl = art?.BackdropUrl ?? movie.BackdropUrl,
+                    ThumbUrl = art?.ThumbUrl,
+                    LogoUrl = art?.LogoUrl,
+                };
+            }
+            catch (Exception ex) when (ex is HttpRequestException or System.Text.Json.JsonException || (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested))
+            {
+                _logger.LogDebug("Novedades: no TMDB data for {Movie} ({Reason})", movie.Title, ex.Message);
+                return movie;
+            }
+            finally
+            {
+                slots.Release();
+            }
+        })).ConfigureAwait(false);
+        return enriched;
+    }
+
+    // ---- series and anime ----
+
+    private async Task<Synced> SyncShowsAsync(
+        PortalitoServices services,
+        ShowMirror mirror,
+        FollowWriter writer,
+        Target target,
+        IReadOnlyList<(string SeasonId, DateTime? Released)> seasons,
+        HashSet<string> watched,
+        IProgress<double> progress,
+        CancellationToken cancellationToken)
+    {
+        var root = target.Root;
+        var store = new FollowStore(Path.Combine(_paths.DataPath, "portalito", target.StoreName));
+
+        // Season -> show (one portal call for a season not seen before), in the list's order, until the library is full.
+        var current = new List<(string ShowId, DateTime? Released)>();
+        var taken = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (seasonId, released) in seasons)
+        {
+            if (current.Count >= target.ShowCap)
+            {
+                break;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            if (await ShowOfSeasonAsync(services, store, seasonId, cancellationToken).ConfigureAwait(false) is { } showId && taken.Add(showId))
+            {
+                current.Add((showId, released));
+            }
+        }
+
+        progress.Report(15);
+        var stamp = "n1:" + ShowMirror.FilesStamp(services);
+        var existing = ExistingFolders(root);
+        var partial = target.GuardPartial && RecentPlanner.LooksPartial(current.Count, existing.Count);
+        var changed = false;
+
+        // Shows that dropped out of the list are kept while someone watches them -- or all of them, when the list looks cut
+        // short -- and still refreshed (new episodes, re-signed files), dated as they were last written.
+        var keptShows = existing.Keys.Where(id => !taken.Contains(id) && (partial || watched.Contains(id)))
+            .Select(id => (ShowId: id, Released: WrittenAdded(Path.Combine(root, existing[id]))))
+            .ToList();
+        var all = current.Concat(keptShows).ToList();
+        var today = DateTime.Now;
+        for (var i = 0; i < all.Count; i++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var (showId, released) = all[i];
+
+            // A category row names a show by one of its seasons -- the one closest to its first air date -- so it's dated by
+            // its newest episode instead; a Novedades listing already names the newest season.
+            Func<MirrorShow, MirrorShow> date = target.DatedByEpisodes
+                ? show => show with { Added = RecentPlanner.LatestAired(show, today) ?? released ?? today.Date }
+                : show => show with { Added = released ?? today.Date };
+            changed |= await mirror.MirrorAsync(services, writer, store, root, showId, stamp, date, cancellationToken).ConfigureAwait(false);
+
+            // A ranked show's place moves between runs while its files stay fresh (they're rebuilt every 12 h, not on
+            // every run): its date is set on disk, no portal call needed.
+            if (!target.DatedByEpisodes && released is { } place && store.Get(showId) is { } written)
+            {
+                changed |= RecentFiles.Redate(Path.Combine(root, written.Folder), place);
+            }
+            progress.Report(15 + (70.0 * (i + 1) / all.Count));
+        }
+
+        var keep = all.Select(s => s.ShowId).ToHashSet(StringComparer.Ordinal);
+        foreach (var (id, folder) in existing.Where(e => !keep.Contains(e.Key)))
+        {
+            changed |= writer.Delete(folder);
+        }
+
+        foreach (var gone in store.All.Where(s => !keep.Contains(s.ShowId)).ToList())
+        {
+            store.Remove(gone.ShowId);
+        }
+
+        return new Synced(current.Count, keptShows.Count(k => watched.Contains(k.ShowId)), changed, partial);
+    }
+
+    /// <summary>The canonical show id of a season (its lowest-numbered season's contentId); null when the portal can't say right now.</summary>
+    private async Task<string?> ShowOfSeasonAsync(PortalitoServices services, FollowStore store, string seasonId, CancellationToken cancellationToken)
+    {
+        if (store.ShowForSeason(seasonId) is { } known)
+        {
+            return known.ShowId;
+        }
+
+        try
+        {
+            return (await ShowMirror.SeasonsAsync(services, seasonId, cancellationToken).ConfigureAwait(false))[0].ContentId;
+        }
+        catch (PortalException ex)
+        {
+            _logger.LogWarning("Novedades: couldn't tell which show season {Season} belongs to ({Reason})", seasonId, ex.Message);
+            return null;
+        }
+    }
+
+    /// <summary>The release day a show's files were dated with (its tvshow.nfo <c>dateadded</c>), if it has any.</summary>
+    private static DateTime? WrittenAdded(string showDir)
+    {
+        try
+        {
+            var nfo = Path.Combine(showDir, "tvshow.nfo");
+            return File.Exists(nfo)
+                   && XDocument.Load(nfo).Root?.Element("dateadded")?.Value is { Length: >= 10 } text
+                   && DateTime.TryParseExact(text[..10], "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day)
+                ? day
+                : null;
+        }
+        catch (Exception ex) when (ex is IOException or System.Xml.XmlException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    // ---- shared ----
+
+    /// <summary>How many pages (of <see cref="CatalogBrowser.ListingSize"/>) of one year a listing reads at most.</summary>
+    private const int MaxPagesPerYear = 5;
+
+    /// <summary>
+    /// The catalog's titles released since <paramref name="since"/>: this year's listing page by page (newest first) until
+    /// a page reaches back past it, then last year's the same way when the window starts there. A page that fails is the
+    /// end of that year (what was read is kept).
+    /// </summary>
+    private async Task<IReadOnlyList<JsonObject>> ListingAsync(PortalitoServices services, string catalogCode, DateTime since, CancellationToken cancellationToken)
+    {
+        var listing = new List<JsonObject>();
+        for (var year = DateTime.Now.Year; year >= since.Year; year--)
+        {
+            for (var page = 1; page <= MaxPagesPerYear; page++)
+            {
+                IReadOnlyList<JsonObject> items;
+                try
+                {
+                    items = await services.Catalogs.ListPageAsync(services.Portal, catalogCode, year, page, cancellationToken).ConfigureAwait(false);
+                }
+                catch (PortalException ex)
+                {
+                    _logger.LogWarning("Novedades: couldn't list page {Page} of {Year} of the catalog ({Reason})", page, year, ex.Message);
+                    break;
+                }
+
+                listing.AddRange(items);
+                var oldest = items.Select(RecentPlanner.Released).Where(d => d is not null).Min();
+                if (items.Count < CatalogBrowser.ListingSize || oldest < since)
+                {
+                    break;
+                }
+            }
+        }
+
+        return listing;
+    }
+
+    /// <summary>The library's title folders by the contentId in their name tag.</summary>
+    private static Dictionary<string, string> ExistingFolders(string root)
+        => Directory.EnumerateDirectories(root)
+            .Select(Path.GetFileName)
+            .OfType<string>()
+            .Select(folder => (Folder: folder, Id: FollowFiles.ShowIdOfFolder(folder)))
+            .Where(f => f.Id is not null)
+            .GroupBy(f => f.Id!, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.First().Folder, StringComparer.Ordinal);
+
+    /// <summary>
+    /// The ids (from their folder tag) of the library's titles someone has in progress, marked favorite, or played within
+    /// <see cref="FollowPlanner.ActivityWindow"/> -- kept even after they drop out of the newest. For a series library,
+    /// its episodes and its series count.
+    /// </summary>
+    private HashSet<string> InUse(Folder library, bool shows)
+    {
+        var cutoff = DateTime.UtcNow - FollowPlanner.ActivityWindow;
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var user in FollowLibrary.AllUsers(_users))
+        {
+            var items = new List<BaseItem>();
+            foreach (var query in Queries(user, library.Id, shows))
+            {
+                items.AddRange(_library.GetItemList(query));
+            }
+
+            foreach (var item in items.DistinctBy(i => i.Id))
+            {
+                var data = _userData.GetUserData(user, item);
+                if (data is not null && (data.IsFavorite || data.PlaybackPositionTicks > 0 || data.LastPlayedDate >= cutoff)
+                    && TitleOfPath(item.Path) is { } id)
+                {
+                    ids.Add(id);
+                }
+            }
+        }
+
+        return ids;
+    }
+
+    private static IEnumerable<InternalItemsQuery> Queries(User user, Guid libraryId, bool shows)
+    {
+        var played = shows ? BaseItemKind.Episode : BaseItemKind.Movie;
+        InternalItemsQuery Of(BaseItemKind kind) => new(user) { IncludeItemTypes = new[] { kind }, AncestorIds = new[] { libraryId } };
+        var resumable = Of(played);
+        resumable.IsResumable = true;
+        var favorite = Of(shows ? BaseItemKind.Series : BaseItemKind.Movie);
+        favorite.IsFavorite = true;
+        var recent = Of(played);
+        recent.OrderBy = new[] { (ItemSortBy.DatePlayed, SortOrder.Descending) };
+        recent.Limit = 200;
+        return new[] { resumable, favorite, recent };
+    }
+
+    /// <summary>The id in the name tag of the title folder holding <paramref name="path"/> (a movie's file, an episode's, or a show's folder).</summary>
+    private static string? TitleOfPath(string? path)
+    {
+        for (var dir = path; !string.IsNullOrEmpty(dir); dir = Path.GetDirectoryName(dir))
+        {
+            if (FollowFiles.ShowIdOfFolder(Path.GetFileName(dir)) is { } id)
+            {
+                return id;
+            }
+        }
+
+        return null;
+    }
+}

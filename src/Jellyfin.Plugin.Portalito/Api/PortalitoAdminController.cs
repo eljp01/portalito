@@ -1,5 +1,10 @@
 using System.Security.Cryptography;
+using Jellyfin.Data.Enums;
+using Jellyfin.Plugin.Portalito.Recent;
 using MediaBrowser.Common.Api;
+using MediaBrowser.Common.Configuration;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Library;
 using MediaBrowser.Model.Tasks;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
@@ -16,25 +21,140 @@ namespace Jellyfin.Plugin.Portalito.Api;
 [Route("Portalito/Admin")]
 public class PortalitoAdminController : ControllerBase
 {
+    // The last connection test's outcome, for the config page's status strip (until the server restarts).
+    private static volatile TestSummary? _lastTest;
+
     private readonly ConnectionTester _tester;
     private readonly ITaskManager _tasks;
+    private readonly ILibraryManager _library;
+    private readonly IApplicationPaths _paths;
+    private readonly LibraryCleaner _cleaner;
 
-    public PortalitoAdminController(ConnectionTester tester, ITaskManager tasks)
+    private readonly IPortalitoServicesProvider _services;
+
+    // The channel's "TV en vivo" folders, for the live-library checkboxes: they change rarely and the page asks often.
+    private static volatile LiveFolderList? _liveFolders;
+
+    private sealed record LiveFolderList(DateTime At, IReadOnlyList<string> Names);
+
+    private static readonly TimeSpan LiveFoldersFor = TimeSpan.FromHours(1);
+
+    public PortalitoAdminController(ConnectionTester tester, ITaskManager tasks, ILibraryManager library, IApplicationPaths paths, LibraryCleaner cleaner, IPortalitoServicesProvider services)
     {
         _tester = tester;
         _tasks = tasks;
+        _library = library;
+        _paths = paths;
+        _cleaner = cleaner;
+        _services = services;
     }
 
     /// <summary>Tests the saved settings (see <see cref="ConnectionTester"/>); one line per check.</summary>
     [HttpPost("Test")]
     public async Task<ActionResult<IReadOnlyList<ConnectionCheck>>> Test(CancellationToken cancellationToken)
-        => Ok(await _tester.RunAsync(cancellationToken).ConfigureAwait(false));
+    {
+        var checks = await _tester.RunAsync(cancellationToken).ConfigureAwait(false);
+        _lastTest = new TestSummary(
+            DateTime.UtcNow,
+            checks.Any(c => c.Status == "error") ? "error" : checks.Any(c => c.Status == "warning") ? "warning" : "ok");
+        return Ok(checks);
+    }
+
+    /// <summary>
+    /// What the config page's status strip and library checkboxes show: the last connection test, every home-screen
+    /// library the settings describe (switched on, buildable, on the server, how many titles), and the library sync's state.
+    /// </summary>
+    [HttpGet("Status")]
+    public async Task<ActionResult<PortalitoStatus>> Status(CancellationToken cancellationToken)
+    {
+        if (Plugin.Instance is not { } plugin)
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable);
+        }
+
+        // One look at the server's libraries (each read of them loads every library's settings from disk), matched by
+        // marker and folder, and title counts without loading the titles: the page polls this while a sync runs.
+        var existing = _cleaner.Existing();
+        var folders = _library.GetVirtualFolders();
+        var libraries = RecentLibraries.Plan(plugin.Configuration, _paths.DataPath).Select(p =>
+        {
+            var match = p.Marker is { } marker && p.Root is { } root
+                ? existing.FirstOrDefault(e => e.MarkerFile == marker && RecentLibraries.SamePath(e.Location, root))
+                : null;
+            var id = match is null ? (Guid?)null : folders.Where(f => f.Name == match.Name).Select(f => Guid.TryParse(f.ItemId, out var g) ? g : (Guid?)null).FirstOrDefault();
+            int? items = id is { } libraryId
+                ? _library.GetItemsResult(new InternalItemsQuery
+                {
+                    IncludeItemTypes = new[] { p.LiveFolder is not null ? BaseItemKind.Video : p.Shows ? BaseItemKind.Series : BaseItemKind.Movie },
+                    AncestorIds = new[] { libraryId },
+                    Recursive = true,
+                    Limit = 0,
+                    EnableTotalRecordCount = true,
+                }).TotalRecordCount
+                : null;
+            return new LibraryStatus(p.Key, p.Name, p.Group.ToString(), p.Enabled, p.Active, p.Problem, id is not null, items);
+        }).ToList();
+
+        var worker = _tasks.ScheduledTasks.FirstOrDefault(t => t.ScheduledTask is RecentSyncTask);
+        SyncStatus? sync = worker is null
+            ? null
+            : new SyncStatus(
+                worker.State.ToString(),
+                worker.CurrentProgress,
+                worker.LastExecutionResult?.EndTimeUtc,
+                worker.LastExecutionResult?.Status.ToString(),
+                NextDaily(worker.Triggers, DateTime.Now));
+        return Ok(new PortalitoStatus(_lastTest, libraries, sync, await LiveFolderNamesAsync(cancellationToken).ConfigureAwait(false)));
+    }
+
+    /// <summary>The channel's "TV en vivo" folder names (cached an hour); null when the portal can't say right now.</summary>
+    private async Task<IReadOnlyList<string>?> LiveFolderNamesAsync(CancellationToken cancellationToken)
+    {
+        if (_liveFolders is { } cached && DateTime.UtcNow - cached.At < LiveFoldersFor)
+        {
+            return cached.Names;
+        }
+
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(15));
+            var names = (await Live.LiveFolders.ListAsync(_services.Get(), timeout.Token).ConfigureAwait(false)).Select(f => f.Name).ToList();
+            _liveFolders = new LiveFolderList(DateTime.UtcNow, names);
+            return names;
+        }
+        catch (Exception ex) when (ex is Portal.PortalException or HttpRequestException or OperationCanceledException)
+        {
+            return _liveFolders?.Names;
+        }
+    }
+
+    /// <summary>Runs the library sync now (it fills libraries switched on and removes ones switched off).</summary>
+    [HttpPost("SyncLibraries")]
+    public IActionResult SyncLibraries()
+    {
+        _tasks.QueueScheduledTask<RecentSyncTask>();
+        return NoContent();
+    }
+
+    /// <summary>The next time a daily trigger fires after <paramref name="now"/> (server-local), as UTC; null without one.</summary>
+    internal static DateTime? NextDaily(IEnumerable<TaskTriggerInfo> triggers, DateTime now)
+        => triggers
+            .Where(t => t.Type == TaskTriggerInfoType.DailyTrigger && t.TimeOfDayTicks is not null)
+            .Select(t =>
+            {
+                var at = now.Date.AddTicks(t.TimeOfDayTicks!.Value);
+                return (at <= now ? at.AddDays(1) : at).ToUniversalTime();
+            })
+            .OrderBy(t => t)
+            .Select(t => (DateTime?)t)
+            .FirstOrDefault();
 
     /// <summary>
     /// Replaces the secret that signs every proxy URL, revoking them all: the 12-hour VOD and 7-day live URLs Jellyfin
     /// handed out, and the never-expiring ones in the "Siguiendo" .strm files (anyone who copied one could otherwise
-    /// stream the portal account without signing in to Jellyfin). Running playback stops; the Siguiendo sync is queued so
-    /// its files are rewritten with the new signature right away.
+    /// stream the portal account without signing in to Jellyfin). Running playback stops; the Siguiendo and Novedades
+    /// syncs are queued so their files are rewritten with the new signature right away.
     /// </summary>
     [HttpPost("RotateSecret")]
     public IActionResult RotateSecret()
@@ -47,6 +167,19 @@ public class PortalitoAdminController : ControllerBase
         plugin.Configuration.ProxySigningSecret = Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
         plugin.SaveConfiguration();
         _tasks.QueueScheduledTask<Following.FollowSyncTask>();
+        _tasks.QueueScheduledTask<Recent.RecentSyncTask>();
         return NoContent();
     }
 }
+
+/// <summary>The last connection test: when (UTC) and its worst outcome (<c>ok</c>, <c>warning</c>, <c>error</c>).</summary>
+public sealed record TestSummary(DateTime At, string Status);
+
+/// <summary>One home-screen library for the config page (see <see cref="PlannedLibrary"/>), with its title count when it exists.</summary>
+public sealed record LibraryStatus(string Key, string Name, string Group, bool Enabled, bool Active, string? Problem, bool Exists, int? Items);
+
+/// <summary>The library sync task: its state, progress while running, last run (UTC) and outcome, and next scheduled run (UTC).</summary>
+public sealed record SyncStatus(string State, double? Progress, DateTime? LastEnd, string? LastResult, DateTime? NextRun);
+
+/// <summary>Everything the config page's status strip and library cards show, with the channel's "TV en vivo" folders (null if unknown).</summary>
+public sealed record PortalitoStatus(TestSummary? LastTest, IReadOnlyList<LibraryStatus> Libraries, SyncStatus? Sync, IReadOnlyList<string>? LiveFolders);

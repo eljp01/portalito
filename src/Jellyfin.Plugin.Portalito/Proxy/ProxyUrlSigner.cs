@@ -108,6 +108,18 @@ public sealed class ProxyUrlSigner
         => VerifyMac(signature, "play", 0, contentId, seriesId);
 
     /// <summary>
+    /// A live channel's playlist URL that never expires, for the "En vivo" libraries' <c>.strm</c> files (see
+    /// <see cref="PlayUrl"/> for why a .strm can't carry an expiry). Its own signature kind, so it can't stand in for a
+    /// VOD URL or the expiring <see cref="LivePlaylistUrl"/>; rotating the signing secret revokes it and the next sync
+    /// rewrites the files.
+    /// </summary>
+    public string LivePlayUrl(string channel)
+        => $"{_baseUrl}/Portalito/tv/{Uri.EscapeDataString(channel)}.m3u8?s={Sign("tv", 0, channel)}";
+
+    public bool VerifyLivePlay(string channel, string? signature)
+        => VerifyMac(signature, "tv", 0, channel);
+
+    /// <summary>
     /// A poster URL routed through the plugin's own proxy instead of hotlinked straight to Portalito's CDN: the CDN
     /// serves images as <c>Content-Type: image/jpg</c> (non-standard -- confirmed live 2026-09-23), and Jellyfin's
     /// own image cache/converter throws ("Unable to determine image file extension from mime type image/jpg") on

@@ -20,7 +20,8 @@ public sealed record MirrorEpisode(
 /// <summary>
 /// A show mirrored into the "Siguiendo" library: its own metadata and every episode the portal lists. Besides the
 /// poster, the landscape art a local library's series has (Jellyfin's Backdrop, Thumb and Logo), which home carousels
-/// and Next Up cards show.
+/// and Next Up cards show. <see cref="Added"/>, set only by the "Novedades" libraries, is its latest release: the files
+/// then carry a <c>dateadded</c> (the show's, and each episode's air date) so "Recently added" orders by release.
 /// </summary>
 public sealed record MirrorShow(
     string ShowId,
@@ -32,7 +33,8 @@ public sealed record MirrorShow(
     string? PosterUrl = null,
     string? BackdropUrl = null,
     string? ThumbUrl = null,
-    string? LogoUrl = null);
+    string? LogoUrl = null,
+    DateTime? Added = null);
 
 /// <summary>
 /// The "Siguiendo" library's on-disk layout, as Jellyfin's TV resolver reads it: <c>Show [ptl-id]/tvshow.nfo</c>, one
@@ -146,9 +148,21 @@ public static partial class FollowFiles
             // or Custom id when there is one, else the item id -- and that comes from the folder path, so a show whose
             // folder moved (renamed on the portal) lost all its progress. The show id doesn't change with the name.
             new XElement("uniqueid", new XAttribute("type", "Custom"), CustomId(show.ShowId)),
-            Optional("tag", HiddenTag));
+            Optional("tag", HiddenTag),
+            Optional("dateadded", DateAdded(show.Added)));
         return Serialize(root);
     }
+
+    /// <summary>
+    /// When an episode of a dated show (<see cref="MirrorShow.Added"/>) counts as added: the show's own date (its latest
+    /// release, or its rank), every episode alike. Jellyfin builds a TV library's "Recently added" row from the newest
+    /// episodes and shows a series' card only when they span its seasons -- a season's card when they're all in one
+    /// season, the lone episode when there's one (measured on a test server, 2026-12-01). Dating episodes by their air day
+    /// left the newest one or two alone at the top, and the row filled with "Episodio 5" and "Season 2" cards.
+    /// </summary>
+    public static DateTime? EpisodeAdded(MirrorShow show, MirrorEpisode episode) => show.Added;
+
+    private static string? DateAdded(DateTime? day) => day?.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
 
     public static string EpisodeNfo(MirrorShow show, MirrorEpisode episode)
     {
@@ -163,7 +177,8 @@ public static partial class FollowFiles
             // Whole minutes, as Kodi's NFO has it; Jellyfin replaces it with the probed runtime at the first playback.
             Optional("runtime", episode.RunTimeTicks is > 0 and var ticks ? Math.Max(1, (int)Math.Round(TimeSpan.FromTicks(ticks).TotalMinutes)).ToString(CultureInfo.InvariantCulture) : null),
             Optional("aired", episode.Aired?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)),
-            new XElement("uniqueid", new XAttribute("type", ProviderKey), new XAttribute("default", "true"), episode.EpisodeId));
+            new XElement("uniqueid", new XAttribute("type", ProviderKey), new XAttribute("default", "true"), episode.EpisodeId),
+            Optional("dateadded", DateAdded(EpisodeAdded(show, episode))));
         return Serialize(root);
     }
 
@@ -219,10 +234,10 @@ public static partial class FollowFiles
             : trimmed;
     }
 
-    private static XElement? Optional(string name, string? value)
+    internal static XElement? Optional(string name, string? value)
         => string.IsNullOrWhiteSpace(value) ? null : new XElement(name, value);
 
-    private static string Serialize(XElement root)
+    internal static string Serialize(XElement root)
         => "<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\"?>\n" + root.ToString(SaveOptions.None) + "\n";
 
     // Characters Windows, macOS or Linux refuse in a file name, plus control characters.

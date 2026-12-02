@@ -5,433 +5,1117 @@
     <title>Portalito</title>
 </head>
 <body>
-<div id="PortalitoConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox">
+<div id="PortalitoConfigPage" data-role="page" class="page type-interior pluginConfigurationPage" data-require="emby-input,emby-button,emby-checkbox,emby-select">
+    <style>
+        /* Everything scoped to this page and prefixed ptl-. Colours come from the theme's text colour (currentColor) and
+           neutral translucency, so every Jellyfin theme -- dark or light -- works. Spacing on an 8px scale. */
+        #PortalitoConfigPage .ptl-wrap { max-width: 54rem; padding-bottom: 1rem; }
+        #PortalitoConfigPage .ptl-header { display: flex; align-items: baseline; gap: 1rem; flex-wrap: wrap; margin: 0 0 1rem; }
+        #PortalitoConfigPage .ptl-header h2 { margin: 0; }
+        #PortalitoConfigPage .ptl-muted { opacity: .72; }
+        #PortalitoConfigPage .ptl-status { display: flex; flex-wrap: wrap; gap: .5rem; margin: 0 0 1.5rem; }
+        #PortalitoConfigPage .ptl-chip { display: inline-flex; align-items: center; gap: .4rem; padding: .35rem .75rem; border-radius: 999px;
+            border: 1px solid rgba(128,128,128,.35); background: rgba(128,128,128,.08); font-family: inherit; font-size: .9em; line-height: 1.3; color: inherit; }
+        #PortalitoConfigPage button.ptl-chip { cursor: pointer; }
+        #PortalitoConfigPage .ptl-chip[data-tone="warning"] { border-color: rgba(230,160,0,.6); background: rgba(230,160,0,.12); }
+        #PortalitoConfigPage .ptl-chip[data-tone="error"] { border-color: rgba(220,60,60,.6); background: rgba(220,60,60,.12); }
+        #PortalitoConfigPage .ptl-chip[data-tone="ok"] { border-color: rgba(60,170,90,.55); background: rgba(60,170,90,.10); }
+        #PortalitoConfigPage .ptl-tabs { display: flex; gap: .25rem; overflow-x: auto; border-bottom: 1px solid rgba(128,128,128,.35); margin: 0 0 1.5rem; scrollbar-width: thin; }
+        #PortalitoConfigPage .ptl-tab { flex: 0 0 auto; position: relative; padding: .75rem 1rem; border: 0; border-bottom: 3px solid transparent; background: none;
+            color: inherit; font: inherit; cursor: pointer; opacity: .75; white-space: nowrap; }
+        #PortalitoConfigPage .ptl-tab:hover { opacity: 1; background: rgba(128,128,128,.08); }
+        #PortalitoConfigPage .ptl-tab[aria-selected="true"] { opacity: 1; border-bottom-color: currentColor; font-weight: 600; }
+        #PortalitoConfigPage .ptl-tab[data-alert]::after { content: ""; position: absolute; top: .6rem; right: .35rem; width: .5rem; height: .5rem; border-radius: 50%; background: #e0a000; }
+        #PortalitoConfigPage .ptl-tab[data-alert="error"]::after { background: #dc3c3c; }
+        #PortalitoConfigPage .ptl-tab:focus-visible, #PortalitoConfigPage .ptl-chip:focus-visible, #PortalitoConfigPage .ptl-link:focus-visible,
+        #PortalitoConfigPage summary:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+        /* Jellyfin's own control classes (e.g. .emby-select) set display and would otherwise override [hidden]. */
+        #PortalitoConfigPage [hidden] { display: none !important; }
+        #PortalitoConfigPage .ptl-intro { margin: 0 0 1.5rem; line-height: 1.5; }
+        #PortalitoConfigPage fieldset.ptl-group { border: 1px solid rgba(128,128,128,.3); border-radius: 8px; padding: 1rem 1rem .5rem; margin: 0 0 1.5rem; min-width: 0; }
+        #PortalitoConfigPage fieldset.ptl-group > legend { padding: 0 .5rem; font-weight: 600; font-size: 1.05em; }
+        #PortalitoConfigPage details.ptl-more { border-top: 1px solid rgba(128,128,128,.3); padding: .5rem 0; }
+        #PortalitoConfigPage details.ptl-more:last-of-type { border-bottom: 1px solid rgba(128,128,128,.3); }
+        #PortalitoConfigPage details.ptl-more > summary { cursor: pointer; padding: .5rem 0; font-weight: 600; }
+        #PortalitoConfigPage details.ptl-more > .ptl-more-body { padding: .5rem 0 0; }
+        #PortalitoConfigPage .ptl-required::after { content: " *"; opacity: .8; }
+        #PortalitoConfigPage .ptl-error { color: #dc3c3c; margin-top: .35rem; font-size: .9em; }
+        #PortalitoConfigPage .ptl-error[data-tone="warning"] { color: inherit; }
+        #PortalitoConfigPage .ptl-error[data-tone="warning"]::before { content: "\26A0\FE0F  "; }
+        #PortalitoConfigPage .ptl-error:empty { display: none; }
+        #PortalitoConfigPage .ptl-link { background: none; border: 0; padding: .25rem 0; color: inherit; text-decoration: underline; cursor: pointer; font: inherit; font-size: .85em; opacity: .8; }
+        #PortalitoConfigPage textarea.ptl-list { width: 100%; box-sizing: border-box; font-family: monospace; font-size: .9em; line-height: 1.5; min-height: 8rem; resize: vertical; }
+        #PortalitoConfigPage .ptl-actions { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin: .5rem 0 1rem; }
+        #PortalitoConfigPage .ptl-actions .emby-button { margin: 0; }
+        #PortalitoConfigPage .ptl-results div { margin: .25rem 0; line-height: 1.4; }
+
+        /* Library cards */
+        #PortalitoConfigPage .ptl-libgroup { border: 1px solid rgba(128,128,128,.3); border-radius: 8px; margin: 0 0 1rem; }
+        #PortalitoConfigPage .ptl-libgroup-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap;
+            padding: .75rem 1rem; border-bottom: 1px solid rgba(128,128,128,.2); background: rgba(128,128,128,.06); border-radius: 8px 8px 0 0; }
+        #PortalitoConfigPage .ptl-libgroup-head .checkboxContainer { margin: 0; }
+        #PortalitoConfigPage .ptl-libgroup-head h3 { margin: 0; font-size: 1em; }
+        #PortalitoConfigPage .ptl-libgroup-desc { padding: .5rem 1rem 0; font-size: .9em; line-height: 1.45; }
+        #PortalitoConfigPage .ptl-libgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr)); gap: .25rem 1rem; padding: .5rem 1rem 1rem; }
+        #PortalitoConfigPage .ptl-lib .checkboxContainer { margin: 0; }
+        #PortalitoConfigPage .ptl-lib-meta { font-size: .85em; margin: -.25rem 0 .5rem 2.2em; line-height: 1.35; }
+        #PortalitoConfigPage .ptl-lib-meta[data-tone="warning"] { opacity: 1; font-weight: 600; }
+        #PortalitoConfigPage .ptl-lib select { margin: 0 0 .25rem 2.2em; width: calc(100% - 2.2em); text-overflow: ellipsis; }
+        #PortalitoConfigPage .ptl-lib select + .ptl-lib-meta { margin-top: 0; }
+        #PortalitoConfigPage .ptl-libgroup.ptl-off .ptl-libgrid { opacity: .55; }
+
+        /* The save bar stays in view at the bottom of the page. */
+        #PortalitoConfigPage .ptl-savebar { position: sticky; bottom: 0; z-index: 5; display: flex; align-items: center; justify-content: flex-end; gap: 1rem; flex-wrap: wrap;
+            margin: 2rem 0 0; padding: .75rem 1rem; border-top: 1px solid rgba(128,128,128,.35); border-radius: 8px 8px 0 0;
+            background: rgba(128,128,128,.16); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); }
+        #PortalitoConfigPage .ptl-savebar .emby-button { margin: 0; width: auto; min-width: 8rem; }
+        #PortalitoConfigPage .ptl-savebar .ptl-dirty { margin-right: auto; }
+        @media (max-width: 40rem) {
+            #PortalitoConfigPage .ptl-libgrid { grid-template-columns: 1fr; }
+            #PortalitoConfigPage .ptl-savebar .emby-button { flex: 1 1 auto; }
+        }
+        @media (prefers-reduced-motion: reduce) { #PortalitoConfigPage * { transition: none !important; } }
+    </style>
     <div data-role="content">
-        <div class="content-primary">
-            <form id="PortalitoConfigForm">
-                <details style="margin: 0 0 1em 0;">
-                    <summary>Import / export configuration</summary>
-                    <div class="fieldDescription" style="margin: 0.5em 0;">Paste a <code>.env</code> (<code>PORTALITO_*=value</code> lines) or a JSON object and press Import to fill every field at once, then review and press Save. Export writes the current values here to copy to another server. Nothing is saved until you press Save.</div>
+        <div class="content-primary ptl-wrap">
+            <div class="ptl-header">
+                <h2 class="sectionTitle">Portalito</h2>
+                <span class="ptl-muted">Portal channel, live TV and home-screen libraries</span>
+            </div>
+
+            <div class="ptl-status" id="PortalitoStatus"></div>
+
+            <div class="ptl-tabs" role="tablist" aria-label="Settings sections">
+                <button type="button" class="ptl-tab" role="tab" id="ptl-tab-connection" aria-controls="ptl-panel-connection" data-tab="connection">Connection</button>
+                <button type="button" class="ptl-tab" role="tab" id="ptl-tab-libraries" aria-controls="ptl-panel-libraries" data-tab="libraries">Home &amp; libraries</button>
+                <button type="button" class="ptl-tab" role="tab" id="ptl-tab-channel" aria-controls="ptl-panel-channel" data-tab="channel">Channel</button>
+                <button type="button" class="ptl-tab" role="tab" id="ptl-tab-iptv" aria-controls="ptl-panel-iptv" data-tab="iptv">IPTV</button>
+                <button type="button" class="ptl-tab" role="tab" id="ptl-tab-maintenance" aria-controls="ptl-panel-maintenance" data-tab="maintenance">Maintenance</button>
+            </div>
+
+            <form id="PortalitoConfigForm" novalidate>
+
+                <!-- ============================ Connection ============================ -->
+                <section role="tabpanel" id="ptl-panel-connection" aria-labelledby="ptl-tab-connection" tabindex="0">
+                    <p class="ptl-intro ptl-muted">Your portal's values. Fields marked * are required; everything else can stay empty. Use <b>Save and test</b> to check them end to end.</p>
+
+                    <fieldset class="ptl-group">
+                        <legend>Portal</legend>
+                        <div class="inputContainer">
+                            <label class="inputLabel inputLabelUnfocused ptl-required" for="Hosts">Portal hosts</label>
+                            <input id="Hosts" type="text" is="emby-input" autocomplete="off" aria-required="true" aria-describedby="Hosts-desc Hosts-error" />
+                            <div class="fieldDescription" id="Hosts-desc">API hosts, comma separated, primary first.</div>
+                            <div class="ptl-error" id="Hosts-error"></div>
+                        </div>
+                        <div class="inputContainer">
+                            <label class="inputLabel inputLabelUnfocused ptl-required" for="TripleDesKeyHex">3DES key (hex)</label>
+                            <input id="TripleDesKeyHex" type="password" is="emby-input" autocomplete="new-password" aria-required="true" aria-describedby="TripleDesKeyHex-desc TripleDesKeyHex-error" />
+                            <div class="fieldDescription" id="TripleDesKeyHex-desc">32 or 48 hexadecimal characters.</div>
+                            <div class="ptl-error" id="TripleDesKeyHex-error"></div>
+                        </div>
+                        <div class="inputContainer">
+                            <label class="inputLabel inputLabelUnfocused ptl-required" for="AppId">App id</label>
+                            <input id="AppId" type="text" is="emby-input" autocomplete="off" aria-required="true" />
+                        </div>
+                        <div class="inputContainer">
+                            <label class="inputLabel inputLabelUnfocused ptl-required" for="ApkVersion">APK version</label>
+                            <input id="ApkVersion" type="text" is="emby-input" autocomplete="off" aria-required="true" />
+                        </div>
+                    </fieldset>
+
+                    <fieldset class="ptl-group">
+                        <legend>Account and device</legend>
+                        <div class="inputContainer">
+                            <label class="inputLabel inputLabelUnfocused" for="AccountEmail">Account email</label>
+                            <input id="AccountEmail" type="text" is="emby-input" autocomplete="off" aria-describedby="AccountEmail-desc" />
+                            <div class="fieldDescription" id="AccountEmail-desc">Needed for live TV. Leave email and password empty to use anonymous device activation (catalog and VOD only). An account holds one session at a time, so a dedicated account avoids signing out your phone &mdash; or another server using the same one.</div>
+                        </div>
+                        <div class="inputContainer">
+                            <label class="inputLabel inputLabelUnfocused" for="AccountPassword">Account password</label>
+                            <input id="AccountPassword" type="password" is="emby-input" autocomplete="new-password" />
+                        </div>
+                        <div class="inputContainer">
+                            <label class="inputLabel inputLabelUnfocused" for="DeviceSn">Device serial</label>
+                            <input id="DeviceSn" type="password" is="emby-input" autocomplete="new-password" aria-describedby="DeviceSn-desc" />
+                            <div class="fieldDescription" id="DeviceSn-desc">Leave empty to provision a free device automatically; its serial is then saved here.</div>
+                        </div>
+                    </fieldset>
+
+                    <div class="ptl-actions">
+                        <button is="emby-button" type="button" id="PortalitoTestButton" class="raised emby-button"><span>Save and test connection</span></button>
+                    </div>
+                    <div id="PortalitoTestResults" class="fieldDescription ptl-results" aria-live="polite"></div>
+
+                    <details class="ptl-more">
+                        <summary>Device extras</summary>
+                        <div class="ptl-more-body">
+                            <div class="inputContainer">
+                                <label class="inputLabel inputLabelUnfocused" for="DeviceDrmId">Device DRM id</label>
+                                <input id="DeviceDrmId" type="text" is="emby-input" autocomplete="off" />
+                            </div>
+                            <div class="inputContainer">
+                                <label class="inputLabel inputLabelUnfocused" for="DeviceToken">Device token</label>
+                                <input id="DeviceToken" type="password" is="emby-input" autocomplete="new-password" />
+                            </div>
+                            <div class="inputContainer">
+                                <label class="inputLabel inputLabelUnfocused" for="DeviceReserve1">Device reserve1</label>
+                                <input id="DeviceReserve1" type="text" is="emby-input" autocomplete="off" />
+                            </div>
+                        </div>
+                    </details>
+
+                    <details class="ptl-more">
+                        <summary>Portal protocol</summary>
+                        <div class="ptl-more-body">
+                            <div class="fieldDescription">The identity and codes your portal's middleware expects. Blank by default &mdash; fill in your own portal's values.</div>
+                            <div class="inputContainer">
+                                <label class="inputLabel inputLabelUnfocused" for="Catalogs">VOD catalogs</label>
+                                <input id="Catalogs" type="text" is="emby-input" placeholder="code:Label, code:Label" autocomplete="off" aria-describedby="Catalogs-desc" />
+                                <div class="fieldDescription" id="Catalogs-desc">Comma-separated <code>code:Label</code> pairs. Empty means no VOD catalogs. The Novedades libraries pick from these.</div>
+                            </div>
+                            <div class="inputContainer">
+                                <label class="inputLabel inputLabelUnfocused" for="PortalCode">Portal code</label>
+                                <input id="PortalCode" type="text" is="emby-input" autocomplete="off" />
+                            </div>
+                            <div class="inputContainer">
+                                <label class="inputLabel inputLabelUnfocused" for="ApiBasePath">API base path</label>
+                                <input id="ApiBasePath" type="text" is="emby-input" placeholder="e.g. /api/core/" autocomplete="off" />
+                            </div>
+                            <div class="inputContainer">
+                                <label class="inputLabel inputLabelUnfocused" for="PortalApkVer">apkVer header</label>
+                                <input id="PortalApkVer" type="text" is="emby-input" autocomplete="off" />
+                            </div>
+                            <div class="inputContainer">
+                                <label class="inputLabel inputLabelUnfocused" for="PortalSpkgVer">spkgVer / sysVersion</label>
+                                <input id="PortalSpkgVer" type="text" is="emby-input" autocomplete="off" />
+                            </div>
+                            <div class="inputContainer">
+                                <label class="inputLabel inputLabelUnfocused" for="RequestSignSecret">Request signature secret</label>
+                                <input id="RequestSignSecret" type="password" is="emby-input" autocomplete="new-password" aria-describedby="RequestSignSecret-desc" />
+                                <div class="fieldDescription" id="RequestSignSecret-desc">When set, each request carries X-Request-Trace (a GUID) and X-Client-Meta = md5(GUID + secret). Empty = off.</div>
+                            </div>
+                            <div class="inputContainer">
+                                <label class="inputLabel inputLabelUnfocused" for="LoginPasswordSalt">Login password salt</label>
+                                <input id="LoginPasswordSalt" type="password" is="emby-input" autocomplete="new-password" />
+                            </div>
+                            <div class="inputContainer">
+                                <label class="inputLabel inputLabelUnfocused" for="SnTokenSalt">snToken salt</label>
+                                <input id="SnTokenSalt" type="password" is="emby-input" autocomplete="new-password" aria-describedby="SnTokenSalt-desc" />
+                                <div class="fieldDescription" id="SnTokenSalt-desc">Derives a provisioned device's serial (<code>MD5(snToken + salt)</code>) when the portal doesn't return one.</div>
+                            </div>
+                            <div class="inputContainer">
+                                <label class="inputLabel inputLabelUnfocused" for="PortalUserAgent">Portal API User-Agent</label>
+                                <input id="PortalUserAgent" type="text" is="emby-input" autocomplete="off" />
+                            </div>
+                            <div class="inputContainer">
+                                <label class="inputLabel inputLabelUnfocused" for="CdnUserAgent">CDN User-Agent</label>
+                                <input id="CdnUserAgent" type="text" is="emby-input" autocomplete="off" />
+                            </div>
+                            <div class="inputContainer">
+                                <label class="inputLabel inputLabelUnfocused" for="LiveColumnCode">Live column code</label>
+                                <input id="LiveColumnCode" type="text" is="emby-input" autocomplete="off" />
+                            </div>
+                            <div class="inputContainer">
+                                <label class="inputLabel inputLabelUnfocused" for="AllChannelsColumnId">All-channels column id</label>
+                                <input id="AllChannelsColumnId" type="text" is="emby-input" autocomplete="off" />
+                            </div>
+                        </div>
+                    </details>
+
+                    <details class="ptl-more">
+                        <summary>Host discovery</summary>
+                        <div class="ptl-more-body">
+                            <div class="inputContainer">
+                                <label class="inputLabel inputLabelUnfocused" for="DiscoveryAesKey">Discovery AES key</label>
+                                <input id="DiscoveryAesKey" type="password" is="emby-input" autocomplete="new-password" aria-describedby="DiscoveryAesKey-desc" />
+                                <div class="fieldDescription" id="DiscoveryAesKey-desc">ASCII AES key for host discovery. With the path below, the portal hosts are used as discovery seeds. Empty = off.</div>
+                            </div>
+                            <div class="inputContainer">
+                                <label class="inputLabel inputLabelUnfocused" for="DiscoveryPath">Discovery path</label>
+                                <input id="DiscoveryPath" type="text" is="emby-input" autocomplete="off" aria-describedby="DiscoveryPath-desc" />
+                                <div class="fieldDescription" id="DiscoveryPath-desc">The discovery request path on each seed host (e.g. /v1/&lt;segment&gt;/&lt;segment&gt;). Empty = off.</div>
+                            </div>
+                            <div class="inputContainer">
+                                <label class="inputLabel inputLabelUnfocused" for="DiscoveryService">Discovery service name</label>
+                                <input id="DiscoveryService" type="text" is="emby-input" autocomplete="off" aria-describedby="DiscoveryService-desc" />
+                                <div class="fieldDescription" id="DiscoveryService-desc">Which discovered service's hosts to use. Empty means "portal".</div>
+                            </div>
+                            <div class="inputContainer">
+                                <label class="inputLabel inputLabelUnfocused" for="DiscoverySeedService">Discovery seed service name</label>
+                                <input id="DiscoverySeedService" type="text" is="emby-input" autocomplete="off" aria-describedby="DiscoverySeedService-desc" />
+                                <div class="fieldDescription" id="DiscoverySeedService-desc">Which discovered service answers the discovery request (its hosts are the seeds kept fresh below). Empty means "dcs".</div>
+                            </div>
+                            <div class="checkboxContainer checkboxContainer-withDescription">
+                                <label class="emby-checkbox-label">
+                                    <input id="PersistDiscoveredSeeds" type="checkbox" is="emby-checkbox" />
+                                    <span>Keep discovery seeds fresh automatically</span>
+                                </label>
+                                <div class="fieldDescription checkboxFieldDescription">Each successful discovery records the current seed-service hosts as extra bootstrap seeds, tried after your own hosts, so discovery still starts after those are retired.</div>
+                            </div>
+                        </div>
+                    </details>
+
+                    <details class="ptl-more">
+                        <summary>CDN Content-Auth signing</summary>
+                        <div class="ptl-more-body">
+                            <div class="fieldDescription">How live streams are signed for your portal's CDN. Leave blank unless your portal requires it; a wrong value only shows up as live streams that won't play.</div>
+                            <div class="inputContainer">
+                                <label class="inputLabel inputLabelUnfocused" for="ContentAuthMethod">Sign method name</label>
+                                <input id="ContentAuthMethod" type="text" is="emby-input" autocomplete="off" />
+                            </div>
+                            <div class="inputContainer">
+                                <label class="inputLabel inputLabelUnfocused" for="ContentAuthSaltHex">Sign salt (hex)</label>
+                                <input id="ContentAuthSaltHex" type="password" is="emby-input" autocomplete="new-password" />
+                            </div>
+                            <div class="inputContainer">
+                                <label class="inputLabel inputLabelUnfocused" for="ContentAuthMd5Schedule">Non-standard MD5 round-1 schedule</label>
+                                <input id="ContentAuthMd5Schedule" type="text" is="emby-input" placeholder="16 indices; empty = standard MD5" autocomplete="off" />
+                            </div>
+                            <div class="inputContainer">
+                                <label class="inputLabel inputLabelUnfocused" for="ContentAuthMd5KOverrides">Non-standard MD5 K overrides</label>
+                                <input id="ContentAuthMd5KOverrides" type="text" is="emby-input" placeholder="index:hex pairs; empty = standard MD5" autocomplete="off" />
+                            </div>
+                        </div>
+                    </details>
+
+                    <details class="ptl-more">
+                        <summary>Security</summary>
+                        <div class="ptl-more-body">
+                            <div class="checkboxContainer checkboxContainer-withDescription">
+                                <label class="emby-checkbox-label">
+                                    <input id="SkipPortalTlsVerification" type="checkbox" is="emby-checkbox" />
+                                    <span>Skip portal TLS certificate verification</span>
+                                </label>
+                                <div class="fieldDescription checkboxFieldDescription">Leave off unless the portal hosts present invalid certificates: without verification, anyone on the network path can capture your account login.</div>
+                            </div>
+                        </div>
+                    </details>
+                </section>
+
+                <!-- ======================== Home & libraries ========================= -->
+                <section role="tabpanel" id="ptl-panel-libraries" aria-labelledby="ptl-tab-libraries" tabindex="0" hidden>
+                    <p class="ptl-intro ptl-muted">Jellyfin's home rows ("Recently added", "Next Up") only read libraries, never channels. Portalito keeps small libraries of its own &mdash; links and artwork, no video files &mdash; so the home screen fills up like a streaming service. They go after your server's own libraries. Turning one off removes it when you save; turning one on fills it within a few minutes.</p>
+
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label class="emby-checkbox-label">
+                            <input id="LibrariesEnabled" type="checkbox" is="emby-checkbox" />
+                            <span>Home-screen libraries</span>
+                        </label>
+                        <div class="fieldDescription checkboxFieldDescription">The Novedades, live TV, genre, series and platform libraries below. Off removes all of them.</div>
+                    </div>
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label class="emby-checkbox-label">
+                            <input id="FollowLibraryEnabled" type="checkbox" is="emby-checkbox" />
+                            <span>Next Up for series watched in the channel</span>
+                        </label>
+                        <div class="fieldDescription checkboxFieldDescription">Mirrors the series people watch in the channel (watched in the last 60 days, or favorites) into the hidden "Portalito · Siguiendo" library, which feeds Next Up and Continue Watching. Turning it off stops the sync; delete the library from Dashboard &rarr; Libraries to remove it.</div>
+                    </div>
+
+                    <input id="DisabledLibraries" type="hidden" />
+                    <input id="LiveLibraryFolders" type="hidden" />
+                    <div id="PortalitoLibraryGroups"></div>
+
+                    <div class="ptl-actions">
+                        <button is="emby-button" type="button" id="PortalitoSyncButton" class="raised emby-button"><span>Sync libraries now</span></button>
+                        <span id="PortalitoSyncStatus" class="fieldDescription" aria-live="polite"></span>
+                    </div>
+
+                    <details class="ptl-more">
+                        <summary>Custom libraries</summary>
+                        <div class="ptl-more-body">
+                            <label class="inputLabel" for="CategoryLibraries">One library per line</label>
+                            <textarea id="CategoryLibraries" class="ptl-list emby-textarea" rows="5" spellcheck="false" aria-describedby="CategoryLibraries-desc" placeholder="Western | discover-movies | genre=37 minvotes=100&#10;Películas populares = Populares"></textarea>
+                            <div class="fieldDescription" id="CategoryLibraries-desc">Added after the built-in libraries, up to 150 titles each, newest release first. Either a Destacado row by its label, optionally renamed (<code>Películas populares = Populares</code>), or a row of its own in Destacado's syntax (<code>Name | source | key=value ...</code>, see the Channel tab). A row of series becomes a TV library, a row of movies a movie library; a row mixing both (trending) can't. Removing a line removes its library.</div>
+                            <div id="PortalitoCustomStatus" class="fieldDescription ptl-results"></div>
+                        </div>
+                    </details>
+
+                    <details class="ptl-more">
+                        <summary>Folders</summary>
+                        <div class="ptl-more-body">
+                            <div class="inputContainer">
+                                <label class="inputLabel inputLabelUnfocused" for="RecentLibraryPath">Home-screen libraries folder</label>
+                                <input id="RecentLibraryPath" type="text" is="emby-input" placeholder="empty = portalito/novedades in Jellyfin's data folder" autocomplete="off" aria-describedby="RecentLibraryPath-desc" />
+                                <div class="fieldDescription" id="RecentLibraryPath-desc">Where their .strm/.nfo files and posters are written, one sub-folder per library. Jellyfin must be able to write it.</div>
+                            </div>
+                            <div class="inputContainer">
+                                <label class="inputLabel inputLabelUnfocused" for="FollowLibraryPath">Siguiendo library folder</label>
+                                <input id="FollowLibraryPath" type="text" is="emby-input" placeholder="empty = portalito/siguiendo in Jellyfin's data folder" autocomplete="off" />
+                            </div>
+                        </div>
+                    </details>
+                </section>
+
+                <!-- ============================= Channel ============================= -->
+                <section role="tabpanel" id="ptl-panel-channel" aria-labelledby="ptl-tab-channel" tabindex="0" hidden>
                     <div class="inputContainer">
-                        <textarea id="ImportExportText" rows="6" style="width: 100%; box-sizing: border-box; font-family: monospace;" placeholder="PORTALITO_TRIPLE_DES_KEY_HEX=...&#10;PORTALITO_HOSTS=...&#10;(or a JSON object)"></textarea>
+                        <label class="inputLabel inputLabelUnfocused" for="TmdbApiKey">TMDB API key</label>
+                        <input id="TmdbApiKey" type="password" is="emby-input" autocomplete="new-password" aria-describedby="TmdbApiKey-desc" />
+                        <div class="fieldDescription" id="TmdbApiKey-desc">Fills in synopses and posters the portal leaves blank, and powers the Destacado rows and the genre, series and platform libraries. Free at themoviedb.org.</div>
                     </div>
-                    <div>
-                        <button is="emby-button" type="button" id="PortalitoImportButton" class="raised block emby-button"><span>Import into form</span></button>
-                        <button is="emby-button" type="button" id="PortalitoExportButton" class="raised block emby-button"><span>Export current values</span></button>
+
+                    <label class="inputLabel" for="FeaturedRows">Destacado rows</label>
+                    <textarea id="FeaturedRows" class="ptl-list emby-textarea" rows="10" spellcheck="false" aria-describedby="FeaturedRows-desc"></textarea>
+                    <div class="fieldDescription" id="FeaturedRows-desc">One row per line: <code>Label | source | key=value ...</code>. Sources: trending, popular-movies, popular-tv, top-movies, top-tv, upcoming, now-playing, airing-today, on-air, discover-movies, discover-tv. Discover takes <code>country=</code>, <code>lang=</code>, <code>genre=</code> (16 = animation), <code>nogenre=</code>, <code>sort=</code>, <code>year=</code>, <code>minvotes=</code>, <code>network=</code> (a platform's own series: netflix, apple, disney, hbo, prime, paramount&hellip;), <code>provider=</code> + <code>region=</code> (what streams on a platform in a country); commas mean "or" (<code>country=JP,KR</code>). Trending takes <code>type=movie|tv</code> and <code>window=day|week</code>. Only titles your portal has are shown. Clear it to use the portal's own rows instead.</div>
+
+                    <div class="checkboxContainer checkboxContainer-withDescription">
+                        <label class="emby-checkbox-label">
+                            <input id="SortFeaturedByRating" type="checkbox" is="emby-checkbox" />
+                            <span>Order Destacado rows by rating</span>
+                        </label>
+                        <div class="fieldDescription checkboxFieldDescription">Jellyfin lists channel folders A-Z unless the app asks for another order. With this on, a Destacado row's titles come best-rated first. Picking another order in the app's sort menu still works.</div>
                     </div>
-                    <div id="PortalitoImportStatus" class="fieldDescription" style="margin-top: 0.5em;"></div>
-                </details>
-                <div class="inputContainer">
-                    <label class="inputLabel inputLabelUnfocused" for="TripleDesKeyHex">3DES key (hex)</label>
-                    <input id="TripleDesKeyHex" name="TripleDesKeyHex" type="password" is="emby-input" autocomplete="off" />
-                </div>
-                <div class="inputContainer">
-                    <label class="inputLabel inputLabelUnfocused" for="Hosts">Portal hosts (comma separated)</label>
-                    <input id="Hosts" name="Hosts" type="text" is="emby-input" />
-                </div>
-                <div class="inputContainer">
-                    <label class="inputLabel inputLabelUnfocused" for="AppId">App id</label>
-                    <input id="AppId" name="AppId" type="text" is="emby-input" />
-                </div>
-                <div class="inputContainer">
-                    <label class="inputLabel inputLabelUnfocused" for="ApkVersion">APK version</label>
-                    <input id="ApkVersion" name="ApkVersion" type="text" is="emby-input" />
-                </div>
-                <div class="inputContainer">
-                    <label class="inputLabel inputLabelUnfocused" for="DeviceSn">Device SN</label>
-                    <input id="DeviceSn" name="DeviceSn" type="password" is="emby-input" autocomplete="off" />
-                </div>
-                <div class="inputContainer">
-                    <label class="inputLabel inputLabelUnfocused" for="DeviceDrmId">Device DRM id (optional)</label>
-                    <input id="DeviceDrmId" name="DeviceDrmId" type="text" is="emby-input" />
-                </div>
-                <div class="inputContainer">
-                    <label class="inputLabel inputLabelUnfocused" for="DeviceToken">Device token (optional)</label>
-                    <input id="DeviceToken" name="DeviceToken" type="password" is="emby-input" autocomplete="off" />
-                </div>
-                <div class="inputContainer">
-                    <label class="inputLabel inputLabelUnfocused" for="DeviceReserve1">Device reserve1 (optional)</label>
-                    <input id="DeviceReserve1" name="DeviceReserve1" type="text" is="emby-input" />
-                </div>
-                <div class="inputContainer">
-                    <label class="inputLabel inputLabelUnfocused" for="ProxyBaseUrl">Proxy base URL (optional)</label>
-                    <input id="ProxyBaseUrl" name="ProxyBaseUrl" type="text" is="emby-input" placeholder="e.g. http://127.0.0.1:8096" />
-                    <div class="fieldDescription">How Jellyfin's own ffmpeg reaches this server. Leave empty to use the server's own address (its port, HTTPS and base path). "Save and test" checks it.</div>
-                </div>
-                <div class="inputContainer">
-                    <label class="inputLabel inputLabelUnfocused" for="AccountEmail">Portalito account email (optional, needed for live TV)</label>
-                    <input id="AccountEmail" name="AccountEmail" type="text" is="emby-input" autocomplete="off" />
-                    <div class="fieldDescription">Leave email and password empty to use anonymous device activation (catalog and VOD only). An account holds one session at a time, so a dedicated account avoids signing out your phone.</div>
-                </div>
-                <div class="inputContainer">
-                    <label class="inputLabel inputLabelUnfocused" for="AccountPassword">Portalito account password</label>
-                    <input id="AccountPassword" name="AccountPassword" type="password" is="emby-input" autocomplete="off" />
-                </div>
-                <details style="margin: 1em 0;">
-                    <summary>Secondary source: IPTV (Xtream Codes)</summary>
-                    <div class="fieldDescription" style="margin: 0.5em 0;">An optional second source. When set, the portal's own movies and series can also play from this account (matched by TMDB id for series, title+year for movies). Which source is used is chosen by "Playback source" below &mdash; the stream itself is always proxied through this plugin, so these credentials never reach a client.</div>
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="ChannelImageUrl">Channel image URL</label>
+                        <input id="ChannelImageUrl" type="url" is="emby-input" placeholder="https://..." autocomplete="off" aria-describedby="ChannelImageUrl-desc ChannelImageUrl-error" />
+                        <div class="fieldDescription" id="ChannelImageUrl-desc">Empty uses the built-in Portalito logo. Jellyfin caches channel images: after changing this, open the channel and use "Refresh metadata" with "Replace existing images".</div>
+                        <div class="ptl-error" id="ChannelImageUrl-error"></div>
+                    </div>
+                    <div class="inputContainer">
+                        <label class="inputLabel inputLabelUnfocused" for="EpgTimeZone">TV guide time zone</label>
+                        <input id="EpgTimeZone" type="text" is="emby-input" placeholder="e.g. America/Bogota" autocomplete="off" aria-describedby="EpgTimeZone-desc EpgTimeZone-error" />
+                        <div class="fieldDescription" id="EpgTimeZone-desc">The portal sends guide times without a time zone. If the guide is shifted by some hours, put the zone the portal uses here (an IANA name). Empty means the server's own.</div>
+                        <div class="ptl-error" id="EpgTimeZone-error"></div>
+                    </div>
+                </section>
+
+                <!-- =============================== IPTV ============================== -->
+                <section role="tabpanel" id="ptl-panel-iptv" aria-labelledby="ptl-tab-iptv" tabindex="0" hidden>
+                    <p class="ptl-intro ptl-muted">An optional second source (Xtream Codes). The portal's own movies and series can also play from it (matched by TMDB id for series, title and year for movies), and its live channels can get a tab of their own. Streams are always proxied through this plugin, so these credentials never reach a client.</p>
                     <div class="inputContainer">
                         <label class="inputLabel inputLabelUnfocused" for="XtreamBaseUrl">IPTV server URL</label>
-                        <input id="XtreamBaseUrl" name="XtreamBaseUrl" type="text" is="emby-input" placeholder="e.g. http://host:8080" autocomplete="off" />
-                        <div class="fieldDescription">The Xtream panel address, scheme and port included. No trailing slash needed.</div>
+                        <input id="XtreamBaseUrl" type="url" is="emby-input" placeholder="e.g. http://host:8080" autocomplete="off" aria-describedby="XtreamBaseUrl-desc XtreamBaseUrl-error" />
+                        <div class="fieldDescription" id="XtreamBaseUrl-desc">The Xtream panel address, scheme and port included.</div>
+                        <div class="ptl-error" id="XtreamBaseUrl-error"></div>
                     </div>
                     <div class="inputContainer">
                         <label class="inputLabel inputLabelUnfocused" for="XtreamUsername">IPTV username</label>
-                        <input id="XtreamUsername" name="XtreamUsername" type="text" is="emby-input" autocomplete="off" />
+                        <input id="XtreamUsername" type="text" is="emby-input" autocomplete="off" />
                     </div>
                     <div class="inputContainer">
                         <label class="inputLabel inputLabelUnfocused" for="XtreamPassword">IPTV password</label>
-                        <input id="XtreamPassword" name="XtreamPassword" type="password" is="emby-input" autocomplete="off" />
+                        <input id="XtreamPassword" type="password" is="emby-input" autocomplete="new-password" />
                     </div>
-                    <div class="inputContainer">
-                        <label class="inputLabel inputLabelUnfocused" for="PlaybackSource">Playback source</label>
-                        <select id="PlaybackSource" name="PlaybackSource" is="emby-select">
+                    <div class="fieldDescription" id="PortalitoIptvHint"></div>
+                    <div class="selectContainer">
+                        <label class="selectLabel" for="PlaybackSource">Playback source</label>
+                        <select id="PlaybackSource" is="emby-select" aria-describedby="PlaybackSource-desc">
                             <option value="PortalOnly">Portal only (default)</option>
                             <option value="IptvOnly">IPTV only</option>
                             <option value="PortalThenIptv">Portal, fall back to IPTV</option>
                             <option value="IptvThenPortal">IPTV, fall back to Portal</option>
-                            <option value="Auto">Auto (use whichever source is healthy)</option>
+                            <option value="Auto">Auto (whichever source is healthy)</option>
                         </select>
-                        <div class="fieldDescription">Decided here, never at playback: Jellyfin is always handed one source. The "fall back" modes serve the primary and switch to the backup only if the primary can't be resolved. "Auto" lets the source-health task pick the primary from whichever source is currently reachable.</div>
+                        <div class="fieldDescription" id="PlaybackSource-desc">Decided here, never at playback: Jellyfin is always handed one source. The "fall back" modes switch to the backup only if the primary can't be resolved. "Auto" lets the source-health task pick whichever source is reachable.</div>
                     </div>
                     <div class="checkboxContainer checkboxContainer-withDescription">
                         <label class="emby-checkbox-label">
-                            <input id="ShowIptvLiveTab" name="ShowIptvLiveTab" type="checkbox" is="emby-checkbox" />
+                            <input id="ShowIptvLiveTab" type="checkbox" is="emby-checkbox" />
                             <span>Show a "TV IPTV" live tab</span>
                         </label>
-                        <div class="fieldDescription checkboxFieldDescription">Adds a "TV IPTV" tab to the channel with the live channels from the IPTV account above (its own live categories), alongside the portal's own tabs. This is separate from the playback source: it always plays from the IPTV account. Only shown when the IPTV source is configured. Off by default.</div>
+                        <div class="fieldDescription checkboxFieldDescription">Adds a tab to the channel with the IPTV account's own live channels, alongside the portal's tabs. It always plays from the IPTV account, whatever the playback source.</div>
                     </div>
-                </details>
-                <div class="inputContainer">
-                    <label class="inputLabel inputLabelUnfocused" for="TmdbApiKey">TMDB API key (optional)</label>
-                    <input id="TmdbApiKey" name="TmdbApiKey" type="password" is="emby-input" autocomplete="off" />
-                    <div class="fieldDescription">Fills in synopses and posters Portalito leaves blank, and powers the Destacado rows below.</div>
+                </section>
+
+                <!-- =========================== Maintenance =========================== -->
+                <section role="tabpanel" id="ptl-panel-maintenance" aria-labelledby="ptl-tab-maintenance" tabindex="0" hidden>
+                    <fieldset class="ptl-group">
+                        <legend>Import / export</legend>
+                        <div class="fieldDescription">Paste a <code>.env</code> (<code>PORTALITO_*=value</code> lines) or a JSON object and press Import to fill every field at once, then review and Save. Export writes the current values here to copy to another server. Nothing is saved until you press Save.</div>
+                        <textarea id="ImportExportText" class="ptl-list emby-textarea" rows="6" spellcheck="false" aria-label="Configuration to import or export" placeholder="PORTALITO_HOSTS=...&#10;PORTALITO_TRIPLE_DES_KEY_HEX=...&#10;(or a JSON object)"></textarea>
+                        <div class="ptl-actions">
+                            <button is="emby-button" type="button" id="PortalitoImportButton" class="raised emby-button"><span>Import into form</span></button>
+                            <button is="emby-button" type="button" id="PortalitoExportButton" class="raised emby-button"><span>Export current values</span></button>
+                        </div>
+                        <div id="PortalitoImportStatus" class="fieldDescription" aria-live="polite"></div>
+                    </fieldset>
+
+                    <fieldset class="ptl-group">
+                        <legend>Network</legend>
+                        <div class="inputContainer">
+                            <label class="inputLabel inputLabelUnfocused" for="ProxyBaseUrl">Proxy base URL</label>
+                            <input id="ProxyBaseUrl" type="url" is="emby-input" placeholder="e.g. http://127.0.0.1:8096" autocomplete="off" aria-describedby="ProxyBaseUrl-desc ProxyBaseUrl-error" />
+                            <div class="fieldDescription" id="ProxyBaseUrl-desc">How Jellyfin's own ffmpeg reaches this server. Empty uses the server's own address (its port, HTTPS and base path). "Save and test" checks it.</div>
+                            <div class="ptl-error" id="ProxyBaseUrl-error"></div>
+                        </div>
+                    </fieldset>
+
+                    <fieldset class="ptl-group">
+                        <legend>Stream signing secret</legend>
+                        <div class="fieldDescription">Every stream URL the plugin hands out is signed with a secret stored on the server. Rotating it revokes all of them at once &mdash; including the permanent ones in the library files, which are rewritten right away &mdash; and stops anything playing. Use it if a stream URL leaked.</div>
+                        <div class="ptl-actions">
+                            <button is="emby-button" type="button" id="PortalitoRotateButton" class="raised emby-button"><span>Rotate signing secret</span></button>
+                        </div>
+                        <div id="PortalitoRotateStatus" class="fieldDescription" aria-live="polite"></div>
+                    </fieldset>
+                </section>
+
+                <div class="ptl-savebar">
+                    <span class="ptl-dirty" id="PortalitoDirty" aria-live="polite"></span>
+                    <button is="emby-button" type="submit" id="PortalitoSaveButton" class="raised button-submit emby-button"><span>Save</span></button>
                 </div>
-                <div class="inputContainer">
-                    <label class="inputLabel inputLabelUnfocused" for="FeaturedRows">Destacado rows from TMDB (optional)</label>
-                    <input id="FeaturedRows" name="FeaturedRows" type="text" is="emby-input" placeholder="Tendencias | trending | window=week; Series coreanas | discover-tv | country=KR" autocomplete="off" />
-                    <div class="fieldDescription">Rows separated by <code>;</code>, each <code>Label | source | key=value ...</code>. Sources: trending, popular-movies, popular-tv, top-movies, top-tv, upcoming, now-playing, airing-today, on-air, discover-movies, discover-tv. Discover takes <code>country=</code>, <code>lang=</code>, <code>genre=</code> (16 = animation), <code>nogenre=</code>, <code>sort=</code>, <code>year=</code>, <code>minvotes=</code>, <code>network=</code> (a platform's own series: netflix, apple, disney, hbo, prime, paramount…), <code>provider=</code> + <code>region=</code> (what streams on a platform in a country) (commas mean "or", e.g. <code>country=JP,KR</code>); trending takes <code>type=movie|tv</code> and <code>window=day|week</code>. Only titles your portal has are shown. Needs the TMDB key. Comes pre-filled with a default set of rows; clear it to use the portal's own rows instead.</div>
-                </div>
-                <div class="inputContainer">
-                    <label class="inputLabel inputLabelUnfocused" for="ChannelImageUrl">Channel image URL (optional)</label>
-                    <input id="ChannelImageUrl" name="ChannelImageUrl" type="text" is="emby-input" placeholder="https://..." autocomplete="off" />
-                    <div class="fieldDescription">Leave empty to use the built-in Portalito logo. Jellyfin caches channel images: after changing this, open the channel and use "Refresh metadata" with "Replace existing images".</div>
-                </div>
-                <div class="inputContainer">
-                    <label class="inputLabel inputLabelUnfocused" for="EpgTimeZone">TV guide time zone (optional)</label>
-                    <input id="EpgTimeZone" name="EpgTimeZone" type="text" is="emby-input" placeholder="e.g. America/Bogota" />
-                    <div class="fieldDescription">The portal sends guide times without a time zone. If the guide is shifted by some hours, put the zone the portal uses here (an IANA name). Empty means the server's own.</div>
-                </div>
-                <div class="checkboxContainer checkboxContainer-withDescription">
-                    <label class="emby-checkbox-label">
-                        <input id="SortFeaturedByRating" name="SortFeaturedByRating" type="checkbox" is="emby-checkbox" />
-                        <span>Order Destacado rows by rating</span>
-                    </label>
-                    <div class="fieldDescription checkboxFieldDescription">Jellyfin lists channel folders A-Z unless the app asks for another order. With this on, a Destacado row's titles come best-rated first (TMDB's rating in TMDB rows, else the portal's; unrated titles last). Picking another order in the app's sort menu still works.</div>
-                </div>
-                <div class="checkboxContainer checkboxContainer-withDescription">
-                    <label class="emby-checkbox-label">
-                        <input id="FollowLibraryEnabled" name="FollowLibraryEnabled" type="checkbox" is="emby-checkbox" />
-                        <span>Keep the hidden "Portalito · Siguiendo" library (for Next Up)</span>
-                    </label>
-                    <div class="fieldDescription checkboxFieldDescription">Jellyfin's "Next Up" only reads libraries, never channels. With this on, the series people watch in the channel are mirrored into a TV library that's hidden from every user's menus but feeds Next Up and Continue Watching. Only followed series are mirrored (watched in the last 60 days, or marked favorite), not the catalog. Turning it off stops the sync; delete the library from Dashboard → Libraries to remove it.</div>
-                </div>
-                <div class="inputContainer">
-                    <label class="inputLabel inputLabelUnfocused" for="FollowLibraryPath">Siguiendo library folder (optional)</label>
-                    <input id="FollowLibraryPath" name="FollowLibraryPath" type="text" is="emby-input" placeholder="empty = portalito/siguiendo in Jellyfin's data folder" autocomplete="off" />
-                    <div class="fieldDescription">Where the library's small .strm/.nfo files and posters are written. Jellyfin must be able to write it.</div>
-                </div>
-                <div class="checkboxContainer checkboxContainer-withDescription">
-                    <label class="emby-checkbox-label">
-                        <input id="SkipPortalTlsVerification" name="SkipPortalTlsVerification" type="checkbox" is="emby-checkbox" />
-                        <span>Skip portal TLS certificate verification</span>
-                    </label>
-                    <div class="fieldDescription checkboxFieldDescription">Leave off unless the portal hosts present invalid certificates: without verification, anyone on the network path can capture your account login.</div>
-                </div>
-                <details style="margin: 1em 0;">
-                    <summary>Advanced: portal protocol</summary>
-                    <div class="fieldDescription" style="margin: 0.5em 0;">The identity and codes your portal's middleware expects. Blank by default — fill in your own portal's values.</div>
-                    <div class="inputContainer">
-                        <label class="inputLabel inputLabelUnfocused" for="PortalCode">Portal code</label>
-                        <input id="PortalCode" name="PortalCode" type="text" is="emby-input" autocomplete="off" />
-                    </div>
-                    <div class="inputContainer">
-                        <label class="inputLabel inputLabelUnfocused" for="ApiBasePath">API base path</label>
-                        <input id="ApiBasePath" name="ApiBasePath" type="text" is="emby-input" placeholder="e.g. /api/core/" autocomplete="off" />
-                    </div>
-                    <div class="inputContainer">
-                        <label class="inputLabel inputLabelUnfocused" for="PortalApkVer">apkVer header</label>
-                        <input id="PortalApkVer" name="PortalApkVer" type="text" is="emby-input" autocomplete="off" />
-                    </div>
-                    <div class="inputContainer">
-                        <label class="inputLabel inputLabelUnfocused" for="PortalSpkgVer">spkgVer / sysVersion</label>
-                        <input id="PortalSpkgVer" name="PortalSpkgVer" type="text" is="emby-input" autocomplete="off" />
-                    </div>
-                    <div class="inputContainer">
-                        <label class="inputLabel inputLabelUnfocused" for="RequestSignSecret">Request signature secret</label>
-                        <input id="RequestSignSecret" name="RequestSignSecret" type="text" is="emby-input" autocomplete="off" />
-                        <div class="fieldDescription">When set, each request carries X-Request-Trace (a GUID) and X-Client-Meta = md5(GUID + secret). Empty = off.</div>
-                    </div>
-                    <div class="inputContainer">
-                        <label class="inputLabel inputLabelUnfocused" for="DiscoveryAesKey">SLB discovery AES key</label>
-                        <input id="DiscoveryAesKey" name="DiscoveryAesKey" type="text" is="emby-input" autocomplete="off" />
-                        <div class="fieldDescription">ASCII AES key for host discovery. With the path below, the hosts above are used as discovery seeds. Empty = off.</div>
-                    </div>
-                    <div class="inputContainer">
-                        <label class="inputLabel inputLabelUnfocused" for="DiscoveryPath">SLB discovery path</label>
-                        <input id="DiscoveryPath" name="DiscoveryPath" type="text" is="emby-input" autocomplete="off" />
-                        <div class="fieldDescription">The discovery request path on each seed host (e.g. /v1/&lt;segment&gt;/&lt;segment&gt;). Empty = off.</div>
-                    </div>
-                    <div class="inputContainer">
-                        <label class="inputLabel inputLabelUnfocused" for="DiscoveryService">SLB discovery service name</label>
-                        <input id="DiscoveryService" name="DiscoveryService" type="text" is="emby-input" autocomplete="off" />
-                        <div class="fieldDescription">Which discovered service's hosts to use. Empty means "portal".</div>
-                    </div>
-                    <div class="checkboxContainer checkboxContainer-withDescription">
-                        <label class="emby-checkbox-label">
-                            <input id="PersistDiscoveredSeeds" name="PersistDiscoveredSeeds" type="checkbox" is="emby-checkbox" />
-                            <span>Keep discovery seeds fresh automatically</span>
-                        </label>
-                        <div class="fieldDescription checkboxFieldDescription">With this on, each successful discovery records the current discovery-service hosts (below) as extra bootstrap seeds, so discovery still starts after the hosts you configured above are retired. The learned seeds are tried after your configured hosts. Off by default.</div>
-                    </div>
-                    <div class="inputContainer">
-                        <label class="inputLabel inputLabelUnfocused" for="DiscoverySeedService">SLB discovery seed service name</label>
-                        <input id="DiscoverySeedService" name="DiscoverySeedService" type="text" is="emby-input" autocomplete="off" />
-                        <div class="fieldDescription">Which discovered service answers the discovery request (its hosts are the seeds kept fresh above). Empty means "dcs". A different service from the one above.</div>
-                    </div>
-                    <div class="inputContainer">
-                        <label class="inputLabel inputLabelUnfocused" for="PortalUserAgent">Portal API User-Agent</label>
-                        <input id="PortalUserAgent" name="PortalUserAgent" type="text" is="emby-input" autocomplete="off" />
-                    </div>
-                    <div class="inputContainer">
-                        <label class="inputLabel inputLabelUnfocused" for="CdnUserAgent">CDN User-Agent</label>
-                        <input id="CdnUserAgent" name="CdnUserAgent" type="text" is="emby-input" autocomplete="off" />
-                    </div>
-                    <div class="inputContainer">
-                        <label class="inputLabel inputLabelUnfocused" for="LoginPasswordSalt">Login password salt</label>
-                        <input id="LoginPasswordSalt" name="LoginPasswordSalt" type="password" is="emby-input" autocomplete="off" />
-                    </div>
-                    <div class="inputContainer">
-                        <label class="inputLabel inputLabelUnfocused" for="SnTokenSalt">snToken salt (optional)</label>
-                        <input id="SnTokenSalt" name="SnTokenSalt" type="password" is="emby-input" autocomplete="off" />
-                        <div class="fieldDescription">Leave Device SN blank to auto-provision a free device; this salt derives its serial (<code>MD5(snToken + salt)</code>) if the portal doesn't return one.</div>
-                    </div>
-                    <div class="inputContainer">
-                        <label class="inputLabel inputLabelUnfocused" for="LiveColumnCode">Live column code</label>
-                        <input id="LiveColumnCode" name="LiveColumnCode" type="text" is="emby-input" autocomplete="off" />
-                    </div>
-                    <div class="inputContainer">
-                        <label class="inputLabel inputLabelUnfocused" for="AllChannelsColumnId">All-channels column id (optional)</label>
-                        <input id="AllChannelsColumnId" name="AllChannelsColumnId" type="text" is="emby-input" autocomplete="off" />
-                    </div>
-                    <div class="inputContainer">
-                        <label class="inputLabel inputLabelUnfocused" for="Catalogs">VOD catalogs</label>
-                        <input id="Catalogs" name="Catalogs" type="text" is="emby-input" placeholder="code:Label, code:Label" autocomplete="off" />
-                        <div class="fieldDescription">Comma-separated <code>code:Label</code> pairs. Empty means no VOD catalogs.</div>
-                    </div>
-                </details>
-                <details style="margin: 1em 0;">
-                    <summary>Advanced: CDN Content-Auth signing</summary>
-                    <div class="fieldDescription" style="margin: 0.5em 0;">How live streams are signed for your portal's CDN. Leave blank unless your portal requires it; a wrong value only shows up as live streams that won't play.</div>
-                    <div class="inputContainer">
-                        <label class="inputLabel inputLabelUnfocused" for="ContentAuthMethod">Sign method name (optional)</label>
-                        <input id="ContentAuthMethod" name="ContentAuthMethod" type="text" is="emby-input" autocomplete="off" />
-                    </div>
-                    <div class="inputContainer">
-                        <label class="inputLabel inputLabelUnfocused" for="ContentAuthSaltHex">Sign salt, hex (optional)</label>
-                        <input id="ContentAuthSaltHex" name="ContentAuthSaltHex" type="password" is="emby-input" autocomplete="off" />
-                    </div>
-                    <div class="inputContainer">
-                        <label class="inputLabel inputLabelUnfocused" for="ContentAuthMd5Schedule">Non-standard MD5 round-1 schedule (optional)</label>
-                        <input id="ContentAuthMd5Schedule" name="ContentAuthMd5Schedule" type="text" is="emby-input" placeholder="16 indices; empty = standard MD5" />
-                    </div>
-                    <div class="inputContainer">
-                        <label class="inputLabel inputLabelUnfocused" for="ContentAuthMd5KOverrides">Non-standard MD5 K overrides (optional)</label>
-                        <input id="ContentAuthMd5KOverrides" name="ContentAuthMd5KOverrides" type="text" is="emby-input" placeholder="index:hex pairs; empty = standard MD5" />
-                    </div>
-                </details>
-                <div>
-                    <button is="emby-button" type="submit" class="raised button-submit block emby-button">
-                        <span>Save</span>
-                    </button>
-                    <button is="emby-button" type="button" id="PortalitoTestButton" class="raised block emby-button">
-                        <span>Save and test connection</span>
-                    </button>
-                </div>
-                <div id="PortalitoTestResults" class="fieldDescription" style="margin-top: 1em;"></div>
-                <details style="margin: 1em 0;">
-                    <summary>Advanced: proxy signing secret</summary>
-                    <div class="fieldDescription" style="margin: 0.5em 0;">Every stream URL the plugin hands out is signed with a secret stored here. Rotating it revokes all of them at once &mdash; including the permanent ones in the "Siguiendo" library files, which are rewritten right away &mdash; and stops anything playing. Use it if a stream URL leaked.</div>
-                    <button is="emby-button" type="button" id="PortalitoRotateButton" class="raised block emby-button"><span>Rotate signing secret</span></button>
-                    <div id="PortalitoRotateStatus" class="fieldDescription" style="margin-top: 0.5em;"></div>
-                </details>
             </form>
         </div>
     </div>
     <script type="text/javascript">
+        // ---- Pure helpers (no page, no server). ConfigPageTests runs this block to check the .env import against
+        // .env.example and the export's keys, so keep it free of DOM and ApiClient use. ----
+        // <pure>
+        var PortalitoConfig = (function () {
+            // Keys match by their normalized form (uppercase, no PORTALITO_ prefix, no separators), so .env keys,
+            // property names and underscore variants all resolve to the same field.
+            function normalizeKey(k) { return String(k).toUpperCase().replace(/^PORTALITO_/, '').replace(/[^A-Z0-9]/g, ''); }
+
+            // ContentAuthMd5KOverrides -> PORTALITO_CONTENT_AUTH_MD5_K_OVERRIDES (as .env.example spells it).
+            function envKey(name) {
+                return 'PORTALITO_' + name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').replace(/([A-Z])([A-Z][a-z])/g, '$1_$2').toUpperCase();
+            }
+
+            // A list setting: items separated by ';' or new lines (what the server's parsers accept).
+            function splitList(value) {
+                return String(value == null ? '' : value).split(/;|\r?\n/).map(function (s) { return s.trim(); }).filter(function (s) { return s.length; });
+            }
+
+            // One .env value: quotes removed ("a b" or 'a b'), or else a trailing comment (whitespace then '#') cut off,
+            // as .env.example writes them (also right after the '=': a blank value with a comment). A '#' inside a
+            // value with no space before it is kept.
+            function envValue(raw) {
+                var v = String(raw).trim();
+                var q = v.charAt(0);
+                if ((q === '"' || q === "'") && v.lastIndexOf(q) > 0) { return v.slice(1, v.lastIndexOf(q)); }
+                return v.replace(/(^|\s+)#.*$/, '').trim();
+            }
+
+            // .env lines or a JSON object -> [key, value] pairs, in order. Throws on invalid JSON.
+            function parseEnv(text) {
+                var pairs = [], trimmed = String(text).trim();
+                if (trimmed.charAt(0) === '{') {
+                    var obj = JSON.parse(trimmed);
+                    Object.keys(obj).forEach(function (k) { pairs.push([k, obj[k]]); });
+                    return pairs;
+                }
+                trimmed.split(/\r?\n/).forEach(function (line) {
+                    var l = line.trim();
+                    if (!l || l.charAt(0) === '#') { return; }
+                    var eq = l.indexOf('='); // the FIRST '=': values may contain '=', ':', ',' and spaces
+                    if (eq < 0) { return; }
+                    pairs.push([l.slice(0, eq).trim(), envValue(l.slice(eq + 1))]);
+                });
+                return pairs;
+            }
+
+            // An imported boolean: blank means the field's default, like a blank .env.example line.
+            function parseBool(value, fallback) {
+                if (value === true || value === false) { return value; }
+                var s = String(value == null ? '' : value).trim();
+                return s === '' ? !!fallback : /^(true|1|yes|on)$/i.test(s);
+            }
+
+            // The VOD catalogs as the server reads them (CatalogBrowser.ParseCatalogs): "code:Label" entries separated by
+            // commas or new lines, both parts required.
+            function parseCatalogs(value) {
+                return String(value == null ? '' : value).split(/[,\r\n]/).map(function (entry) {
+                    var e = entry.trim(), i = e.indexOf(':');
+                    if (i <= 0) { return null; }
+                    var code = e.slice(0, i).trim(), label = e.slice(i + 1).trim();
+                    return code && label ? { code: code, label: label } : null;
+                }).filter(Boolean);
+            }
+
+            // The catalog a saved name means, as the server resolves it (RecentLibraries.FindCatalog): a code match
+            // first, then a label match, any case.
+            function findCatalog(list, wanted) {
+                var w = String(wanted == null ? '' : wanted).trim().toLowerCase();
+                if (!w) { return null; }
+                return list.filter(function (c) { return c.code.toLowerCase() === w; })[0]
+                    || list.filter(function (c) { return c.label.toLowerCase() === w; })[0] || null;
+            }
+
+            // DisabledLibraries as lowercase keys (the server compares them in any case).
+            function disabledKeys(value) {
+                return String(value == null ? '' : value).split(/[,;\s]+/).map(function (k) { return k.trim().toLowerCase(); }).filter(function (k) { return k.length; });
+            }
+
+            // The new DisabledLibraries after the checkboxes changed: keys the page doesn't show (a typo, a library of
+            // another version) are kept, the shown ones follow their checkbox.
+            function mergeDisabled(previous, shownKeys, offKeys) {
+                var shown = shownKeys.map(function (k) { return k.toLowerCase(); });
+                return disabledKeys(previous).filter(function (k) { return shown.indexOf(k) < 0; })
+                    .concat(offKeys.map(function (k) { return k.toLowerCase(); })).join(',');
+            }
+
+            // A live folder name compared as the server compares it (RecentLibraries.Slug): any case, accents optional.
+            function folderKey(name) {
+                return String(name == null ? '' : name).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+            }
+
+            return {
+                folderKey: folderKey,
+                normalizeKey: normalizeKey, envKey: envKey, splitList: splitList, envValue: envValue, parseEnv: parseEnv,
+                parseBool: parseBool, parseCatalogs: parseCatalogs, findCatalog: findCatalog, disabledKeys: disabledKeys,
+                mergeDisabled: mergeDisabled
+            };
+        })();
+        // </pure>
+
         (function () {
             var pluginId = '0bae4700-9bef-4e03-ad7f-cc99bf8f51ab';
-            var textFields = ['TripleDesKeyHex', 'Hosts', 'AppId', 'ApkVersion', 'DeviceSn', 'DeviceDrmId', 'DeviceToken', 'DeviceReserve1', 'ProxyBaseUrl', 'AccountEmail', 'AccountPassword', 'XtreamBaseUrl', 'XtreamUsername', 'XtreamPassword', 'TmdbApiKey', 'FeaturedRows', 'ChannelImageUrl', 'FollowLibraryPath', 'EpgTimeZone', 'ContentAuthMethod', 'ContentAuthSaltHex', 'ContentAuthMd5Schedule', 'ContentAuthMd5KOverrides', 'PortalCode', 'ApiBasePath', 'PortalApkVer', 'PortalSpkgVer', 'RequestSignSecret', 'DiscoveryAesKey', 'DiscoveryPath', 'DiscoveryService', 'DiscoverySeedService', 'PortalUserAgent', 'CdnUserAgent', 'LoginPasswordSalt', 'SnTokenSalt', 'LiveColumnCode', 'AllChannelsColumnId', 'Catalogs'];
-            var marks = { ok: '\u2705', warning: '\u26A0\uFE0F', error: '\u274C' };
+            var page = document.querySelector('#PortalitoConfigPage');
+            var P = PortalitoConfig;
+            var marks = { ok: '✅', warning: '⚠️', error: '❌' };
+            function el(id) { return page.querySelector('#' + id); }
 
-            // Bulk import/export. Every key is matched by its normalized form (uppercase, no PORTALITO_
-            // prefix, no separators), so ".env" keys, raw property names and underscore variants all resolve
-            // to the same field -- e.g. PORTALITO_CONTENT_AUTH_MD5_K_OVERRIDES == ContentAuthMd5KOverrides.
-            var boolFields = ['SkipPortalTlsVerification', 'FollowLibraryEnabled', 'SortFeaturedByRating', 'PersistDiscoveredSeeds', 'ShowIptvLiveTab'];
-            var selectFields = ['PlaybackSource'];
-            function normalizeKey(k) {
-                return String(k).toUpperCase().replace(/^PORTALITO_/, '').replace(/[^A-Z0-9]/g, '');
+            // ---- The field registry: one entry per setting on the page. Load, save, import, export and the
+            // unsaved-changes check all walk it. Types: text (input), bool (checkbox), select, list (a textarea shown one
+            // item per line, stored ';'-separated so .env stays one line). ----
+            var fields = [
+                ['Hosts', 'text'], ['TripleDesKeyHex', 'text'], ['AppId', 'text'], ['ApkVersion', 'text'],
+                ['AccountEmail', 'text'], ['AccountPassword', 'text'], ['DeviceSn', 'text'],
+                ['DeviceDrmId', 'text'], ['DeviceToken', 'text'], ['DeviceReserve1', 'text'],
+                ['Catalogs', 'text'], ['PortalCode', 'text'], ['ApiBasePath', 'text'], ['PortalApkVer', 'text'], ['PortalSpkgVer', 'text'],
+                ['RequestSignSecret', 'text'], ['LoginPasswordSalt', 'text'], ['SnTokenSalt', 'text'], ['PortalUserAgent', 'text'],
+                ['CdnUserAgent', 'text'], ['LiveColumnCode', 'text'], ['AllChannelsColumnId', 'text'],
+                ['DiscoveryAesKey', 'text'], ['DiscoveryPath', 'text'], ['DiscoveryService', 'text'], ['DiscoverySeedService', 'text'],
+                ['PersistDiscoveredSeeds', 'bool'],
+                ['ContentAuthMethod', 'text'], ['ContentAuthSaltHex', 'text'], ['ContentAuthMd5Schedule', 'text'], ['ContentAuthMd5KOverrides', 'text'],
+                ['SkipPortalTlsVerification', 'bool'],
+                ['LibrariesEnabled', 'bool'], ['FollowLibraryEnabled', 'bool'], ['DisabledLibraries', 'text'], ['LiveLibraryFolders', 'text'],
+                ['RecentSeriesCatalog', 'select'], ['RecentMoviesCatalog', 'select'], ['RecentAnimeCatalog', 'select'],
+                ['CategoryLibraries', 'list'], ['RecentLibraryPath', 'text'], ['FollowLibraryPath', 'text'],
+                ['TmdbApiKey', 'text'], ['FeaturedRows', 'list'], ['SortFeaturedByRating', 'bool'], ['ChannelImageUrl', 'text'], ['EpgTimeZone', 'text'],
+                ['XtreamBaseUrl', 'text'], ['XtreamUsername', 'text'], ['XtreamPassword', 'text'], ['PlaybackSource', 'select'], ['ShowIptvLiveTab', 'bool'],
+                ['ProxyBaseUrl', 'text']
+            ].map(function (f) { return { id: f[0], type: f[1] }; });
+            // The server's defaults for settings a blank import or a missing value falls back to.
+            var defaults = { PlaybackSource: 'PortalOnly', LibrariesEnabled: true, FollowLibraryEnabled: true, SortFeaturedByRating: true };
+
+            // The Novedades libraries' catalog pickers live inside their library cards (built below), so they're created
+            // up front -- the registry needs them before the library list arrives. Plain selects styled like
+            // emby-select: they move between cards when the cards are rebuilt, and the custom element would add its
+            // label and arrow again on every move.
+            var novedadesCatalog = { 'novedades-series': 'RecentSeriesCatalog', 'novedades-movies': 'RecentMoviesCatalog', 'novedades-anime': 'RecentAnimeCatalog' };
+            var catalogFields = {};
+            Object.keys(novedadesCatalog).forEach(function (key) {
+                var select = document.createElement('select');
+                select.className = 'emby-select emby-select-withcolor';
+                select.id = novedadesCatalog[key];
+                select.setAttribute('aria-label', 'Catalog');
+                select.hidden = true;
+                page.appendChild(select);
+                catalogFields[select.id] = true;
+            });
+            function parkPickers() {
+                Object.keys(catalogFields).forEach(function (id) { var s = el(id); s.hidden = true; page.appendChild(s); });
             }
-            var normIndex = {};
-            textFields.concat(boolFields).concat(selectFields).forEach(function (name) { normIndex[normalizeKey(name)] = name; });
 
-            function parseImport(text) {
-                var pairs = [], out = {}, ignored = 0;
-                var trimmed = text.trim();
-                if (trimmed.charAt(0) === '{') {
-                    var obj = JSON.parse(trimmed); // throws on invalid JSON; caller reports it
-                    Object.keys(obj).forEach(function (k) { pairs.push([k, obj[k]]); });
+            // ---- Catalog pickers: options from the Catalogs field, parsed as the server parses it. A saved name keeps
+            // its exact text (a label stays a label) when it resolves -- as the server resolves it -- and one that
+            // doesn't is kept as an extra option, so nothing changes unless the user picks something. ----
+            function option(value, text) { var o = document.createElement('option'); o.value = value; o.textContent = text; return o; }
+            function fillCatalogPicker(select, value) {
+                var list = P.parseCatalogs(el('Catalogs').value), wanted = String(value == null ? '' : value).trim();
+                var match = P.findCatalog(list, wanted);
+                select.textContent = '';
+                select.appendChild(option('', list.length ? 'Choose a catalog' : 'Add VOD catalogs on the Connection tab first'));
+                list.forEach(function (c) {
+                    select.appendChild(option(c === match ? wanted : c.code, c.label === c.code ? c.label : c.label + ' (' + c.code + ')'));
+                });
+                if (wanted && !match) { select.appendChild(option(wanted, wanted + ' (not in VOD catalogs)')); }
+                select.value = wanted;
+            }
+            function refillPickers() {
+                Object.keys(catalogFields).forEach(function (id) { var s = el(id); fillCatalogPicker(s, s.value); });
+            }
+
+            // A static select: the option matching the value in any case (the server parses enums that way), else the
+            // value kept as an extra option -- never silently replaced by the first option.
+            function setSelect(select, value) {
+                var v = String(value == null ? '' : value);
+                var hit = Array.prototype.filter.call(select.options, function (o) { return o.value.toLowerCase() === v.toLowerCase(); })[0];
+                if (!hit && v) { hit = option(v, v + ' (unknown)'); select.appendChild(hit); }
+                select.value = hit ? hit.value : '';
+            }
+
+            // ---- Reading and writing the form ----
+            var originalLists = {};
+            function setField(f, value) {
+                var input = el(f.id);
+                if (f.type === 'bool') {
+                    input.checked = P.parseBool(value, defaults[f.id]);
+                } else if (f.type === 'list') {
+                    originalLists[f.id] = value == null ? '' : String(value);
+                    input.value = P.splitList(value).join('\n');
+                } else if (catalogFields[f.id]) {
+                    fillCatalogPicker(input, value);
+                } else if (f.type === 'select') {
+                    setSelect(input, value == null || value === '' ? defaults[f.id] : value);
+                } else if (f.id === 'Catalogs') {
+                    // A one-line input would glue entries saved on separate lines together; the server reads commas too.
+                    input.value = value == null ? '' : String(value).split(/\r?\n/).map(function (s) { return s.trim(); }).filter(Boolean).join(', ');
                 } else {
-                    trimmed.split(/\r?\n/).forEach(function (line) {
-                        var l = line.trim();
-                        if (!l || l.charAt(0) === '#') { return; }
-                        var eq = l.indexOf('='); // split on the FIRST '=': values may contain '=', ':', ',' and spaces
-                        if (eq < 0) { return; }
-                        pairs.push([l.slice(0, eq), l.slice(eq + 1).trim()]);
-                    });
+                    input.value = value == null ? '' : String(value);
                 }
-                pairs.forEach(function (p) {
-                    var name = normIndex[normalizeKey(p[0])];
-                    if (name) { out[name] = p[1]; } else { ignored++; }
-                });
-                return { values: out, ignored: ignored };
             }
-
-            function importIntoForm() {
-                var status = document.querySelector('#PortalitoImportStatus');
-                var text = document.querySelector('#ImportExportText').value;
-                if (!text.trim()) { status.textContent = 'Paste your configuration into the box first.'; return; }
-                var parsed;
-                try { parsed = parseImport(text); }
-                catch (err) { status.textContent = marks.error + ' Could not parse it. Paste PORTALITO_*=value lines or a JSON object.'; return; }
-                var applied = 0;
-                Object.keys(parsed.values).forEach(function (name) {
-                    var value = parsed.values[name];
-                    if (boolFields.indexOf(name) >= 0) {
-                        var s = String(value).toLowerCase();
-                        document.querySelector('#' + name).checked = (s === 'true' || s === '1' || s === 'yes' || s === 'on');
-                    } else {
-                        document.querySelector('#' + name).value = value == null ? '' : String(value);
-                        if (name in serverOwned) { serverOwned[name] = true; }
-                    }
-                    applied++;
-                });
-                status.textContent = marks.ok + ' Imported ' + applied + ' field(s)'
-                    + (parsed.ignored ? ' (' + parsed.ignored + ' unknown key(s) ignored)' : '')
-                    + '. Review the values and press Save.';
+            function getField(f) {
+                var input = el(f.id);
+                if (f.type === 'bool') { return input.checked; }
+                if (f.type === 'list') {
+                    var lines = P.splitList(input.value);
+                    // Unchanged lists keep their exact saved text (a migration compares it to old defaults).
+                    return lines.join('\n') === P.splitList(originalLists[f.id]).join('\n') ? (originalLists[f.id] || '') : lines.join('; ');
+                }
+                return input.value;
             }
-
-            function exportCurrent() {
-                function envKey(name) { return 'PORTALITO_' + name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toUpperCase(); }
-                var lines = textFields.map(function (name) {
-                    return envKey(name) + '=' + (document.querySelector('#' + name).value || '');
-                });
-                boolFields.forEach(function (name) {
-                    lines.push(envKey(name) + '=' + (document.querySelector('#' + name).checked ? 'true' : 'false'));
-                });
-                selectFields.forEach(function (name) {
-                    lines.push(envKey(name) + '=' + (document.querySelector('#' + name).value || ''));
-                });
-                document.querySelector('#ImportExportText').value = lines.join('\n');
-                document.querySelector('#PortalitoImportStatus').textContent = marks.ok + ' Exported current values \u2014 copy them from the box.';
+            function collect() {
+                var values = {};
+                fields.forEach(function (f) { values[f.id] = getField(f); });
+                return values;
             }
 
             // The device serial is also written by the server: left blank, the plugin provisions a device and saves its
             // serial. Copying the (still blank) field back on the next Save wiped it, and every save provisioned yet
-            // another device. So it's only sent when the user actually edited it.
+            // another device. So it's only sent when the user actually edited it (or imported a value for it).
             var serverOwned = { DeviceSn: false };
-            Object.keys(serverOwned).forEach(function (name) {
-                document.querySelector('#' + name).addEventListener('input', function () { serverOwned[name] = true; });
+            el('DeviceSn').addEventListener('input', function () { serverOwned.DeviceSn = true; });
+
+            // ---- Unsaved changes ----
+            var snapshot = '';
+            function updateDirty() {
+                var dirty = JSON.stringify(collect()) !== snapshot;
+                // The button stays enabled (Jellyfin's theme hides a disabled one); the text says whether it's needed.
+                var note = el('PortalitoDirty');
+                note.textContent = dirty ? 'You have unsaved changes' : 'All changes saved';
+                note.classList.toggle('ptl-muted', !dirty);
+                return dirty;
+            }
+            function takeSnapshot() { snapshot = JSON.stringify(collect()); updateDirty(); }
+            page.addEventListener('input', updateDirty);
+            page.addEventListener('change', updateDirty);
+
+            // ---- Tabs (WAI-ARIA tabs pattern: arrow keys, Home/End, roving tabindex) ----
+            var tabs = Array.prototype.slice.call(page.querySelectorAll('.ptl-tab'));
+            var tabNames = tabs.map(function (t) { return t.getAttribute('data-tab'); });
+            function selectTab(name, focus) {
+                if (tabNames.indexOf(name) < 0) { name = tabNames[0]; }
+                tabs.forEach(function (tab) {
+                    var on = tab.getAttribute('data-tab') === name;
+                    tab.setAttribute('aria-selected', on ? 'true' : 'false');
+                    tab.tabIndex = on ? 0 : -1;
+                    el(tab.getAttribute('aria-controls')).hidden = !on;
+                    if (on && focus) { tab.focus(); }
+                });
+                try { sessionStorage.setItem('portalito-config-tab', name); } catch (e) { /* storage off: fine */ }
+            }
+            tabs.forEach(function (tab, i) {
+                tab.addEventListener('click', function () { selectTab(tab.getAttribute('data-tab')); });
+                tab.addEventListener('keydown', function (e) {
+                    var next = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
+                    if (next === undefined) { return; }
+                    e.preventDefault();
+                    selectTab(tabNames[(next + tabs.length) % tabs.length], true);
+                });
+            });
+            function tabOf(node) {
+                var panel = node.closest('[role="tabpanel"]');
+                return panel ? panel.id.replace('ptl-panel-', '') : null;
+            }
+            function alertTab(name, tone) {
+                var tab = page.querySelector('.ptl-tab[data-tab="' + name + '"]');
+                if (tone) { tab.setAttribute('data-alert', tone); } else { tab.removeAttribute('data-alert'); }
+            }
+
+            // ---- Validation. Only what the server would certainly reject blocks saving (errors); what it may accept
+            // gets a warning under the field and saves anyway. ----
+            function check() {
+                var errors = [];
+                function note(id, message, blocking) {
+                    var box = el(id + '-error'), input = el(id);
+                    box.textContent = message;
+                    box.setAttribute('data-tone', blocking ? 'error' : 'warning');
+                    if (blocking) { input.setAttribute('aria-invalid', 'true'); errors.push(id); }
+                }
+                page.querySelectorAll('.ptl-error').forEach(function (e) { e.textContent = ''; e.removeAttribute('data-tone'); });
+                page.querySelectorAll('[aria-invalid]').forEach(function (e) { e.removeAttribute('aria-invalid'); });
+                var key = el('TripleDesKeyHex').value.trim();
+                if (key && !/^([0-9a-fA-F]{32}|[0-9a-fA-F]{48})$/.test(key)) { note('TripleDesKeyHex', 'Must be 32 or 48 hexadecimal characters (now ' + key.length + ').', true); }
+                ['ChannelImageUrl', 'XtreamBaseUrl', 'ProxyBaseUrl'].forEach(function (id) {
+                    var v = el(id).value.trim();
+                    if (v && !/^https?:\/\/[^\s]+$/i.test(v)) { note(id, 'Must start with http:// or https://.', true); }
+                });
+                var hosts = el('Hosts').value.split(',').map(function (h) { return h.trim(); }).filter(Boolean);
+                if (hosts.some(function (h) { return /\s/.test(h); })) { note('Hosts', 'A host has a space in it; separate hosts with commas.', false); }
+                var zone = el('EpgTimeZone').value.trim();
+                if (zone) {
+                    try { new Intl.DateTimeFormat('en', { timeZone: zone }); } catch (e) { note('EpgTimeZone', 'This browser doesn’t know that zone; "Save and test" checks it on the server.', false); }
+                }
+                if (errors.length) {
+                    var first = el(errors[0]);
+                    selectTab(tabOf(first));
+                    var details = first.closest('details'); if (details) { details.open = true; }
+                    first.focus();
+                }
+                return errors.length === 0;
+            }
+
+            // ---- Secrets: a show/hide control under each one ----
+            page.querySelectorAll('input[type="password"]').forEach(function (input) {
+                var label = page.querySelector('label[for="' + input.id + '"]');
+                var name = label ? label.textContent.replace(/\s*\*$/, '') : input.id;
+                var button = document.createElement('button');
+                button.type = 'button'; button.className = 'ptl-link'; button.textContent = 'Show';
+                button.setAttribute('aria-controls', input.id);
+                button.setAttribute('aria-label', 'Show ' + name);
+                button.setAttribute('aria-pressed', 'false');
+                button.addEventListener('click', function () {
+                    var show = input.type === 'password';
+                    input.type = show ? 'text' : 'password';
+                    button.textContent = show ? 'Hide' : 'Show';
+                    button.setAttribute('aria-pressed', show ? 'true' : 'false');
+                });
+                input.closest('.inputContainer').appendChild(button);
             });
 
-            function save() {
-                return ApiClient.getPluginConfiguration(pluginId).then(function (config) {
-                    textFields.forEach(function (name) {
-                        if (name in serverOwned && !serverOwned[name]) { return; }
-                        config[name] = document.querySelector('#' + name).value;
+            // ---- IPTV: the source-dependent options only mean something once a server is set ----
+            function updateIptv() {
+                var set = !!el('XtreamBaseUrl').value.trim();
+                el('PlaybackSource').disabled = !set;
+                el('ShowIptvLiveTab').disabled = !set;
+                el('PortalitoIptvHint').textContent = set ? '' : 'Set the IPTV server above to choose a playback source or show its live tab.';
+            }
+            el('XtreamBaseUrl').addEventListener('input', updateIptv);
+
+            // ---- Libraries ----
+            var groupInfo = {
+                Novedades: { title: 'Novedades', desc: 'The best-rated recent releases of a catalog (last 30 days, up to 90 when the month is thin), refreshed daily. Pick the catalog each one reads.' },
+                Genres: { title: 'Movie genres', desc: 'Up to 150 well-known movies per genre that your portal has, newest first. Need the TMDB key.' },
+                Series: { title: 'Series', desc: 'Up to 150 series each, with every episode. Need the TMDB key.' },
+                Platforms: { title: 'Streaming platforms', desc: 'Each platform’s own series that your portal has. Need the TMDB key.' },
+                Live: { title: 'TV en vivo', desc: 'One home row per folder of the channel\u2019s \u201cTV en vivo\u201d tab, with its channels as logo cards, below all the other rows. Pick the folders.' }
+            };
+
+            function libraryBoxes() { return Array.prototype.slice.call(page.querySelectorAll('input[data-library]')); }
+            function writeDisabled() {
+                var boxes = libraryBoxes();
+                el('DisabledLibraries').value = P.mergeDisabled(
+                    el('DisabledLibraries').value,
+                    boxes.map(function (b) { return b.getAttribute('data-library'); }),
+                    boxes.filter(function (b) { return !b.checked; }).map(function (b) { return b.getAttribute('data-library'); }));
+            }
+            function applyDisabledToBoxes() {
+                var off = P.disabledKeys(el('DisabledLibraries').value);
+                libraryBoxes().forEach(function (box) { box.checked = off.indexOf(box.getAttribute('data-library').toLowerCase()) < 0; });
+                syncGroupBoxes();
+            }
+            function syncGroupBoxes() {
+                page.querySelectorAll('input[data-group]').forEach(function (groupBox) {
+                    var group = groupBox.getAttribute('data-group');
+                    var boxes = page.querySelectorAll('input[data-library-group="' + group + '"]');
+                    var on = Array.prototype.filter.call(boxes, function (b) { return b.checked; }).length;
+                    // Ticked only when all are on: clicking a partly-on group turns all of it on, never all off.
+                    groupBox.checked = on === boxes.length;
+                    groupBox.indeterminate = on > 0 && on < boxes.length;
+                    var count = page.querySelector('[data-group-count="' + group + '"]');
+                    if (count) { count.textContent = on + ' of ' + boxes.length + ' on'; }
+                });
+                page.querySelectorAll('.ptl-libgroup').forEach(function (card) {
+                    card.classList.toggle('ptl-off', !el('LibrariesEnabled').checked);
+                });
+                if (typeof syncLiveCount === 'function') { syncLiveCount(); }
+            }
+            // Parsed from fixed markup (no data in it; the label text goes in through textContent): Jellyfin upgrades a
+            // parsed emby-checkbox, while document.createElement('input', { is }) isn't reliably upgraded.
+            function checkbox(text) {
+                var container = document.createElement('div'); container.className = 'checkboxContainer';
+                container.innerHTML = '<label class="emby-checkbox-label"><input type="checkbox" is="emby-checkbox" /><span></span></label>';
+                var span = container.querySelector('span');
+                span.textContent = text;
+                return { container: container, input: container.querySelector('input'), label: span };
+            }
+            function metaLine(lib) {
+                if (lib.Problem && lib.Enabled) { return { text: '⚠️ ' + lib.Problem, tone: 'warning' }; }
+                if (lib.Exists && lib.Items !== null && lib.Items !== undefined) { return { text: lib.Items + ' titles', tone: '' }; }
+                if (lib.Active) { return { text: 'Fills on the next sync', tone: '' }; }
+                return { text: '', tone: '' };
+            }
+            function renderLibraries(status) {
+                var host = el('PortalitoLibraryGroups');
+                var off = P.disabledKeys(el('DisabledLibraries').value);
+                parkPickers();
+                host.textContent = '';
+                Object.keys(groupInfo).forEach(function (group) {
+                    if (group === 'Live') { host.appendChild(liveCard(status)); return; }
+                    var libs = status.Libraries.filter(function (l) { return l.Group === group; });
+                    if (!libs.length) { return; }
+                    var card = document.createElement('section'); card.className = 'ptl-libgroup';
+                    var head = document.createElement('div'); head.className = 'ptl-libgroup-head';
+                    var whole = checkbox(groupInfo[group].title);
+                    whole.input.setAttribute('data-group', group);
+                    whole.label.id = 'ptl-group-' + group;
+                    card.setAttribute('aria-labelledby', whole.label.id);
+                    whole.input.addEventListener('change', function () {
+                        page.querySelectorAll('input[data-library-group="' + group + '"]').forEach(function (b) { b.checked = whole.input.checked; });
+                        writeDisabled(); syncGroupBoxes(); updateDirty();
                     });
-                    config.SkipPortalTlsVerification = document.querySelector('#SkipPortalTlsVerification').checked;
-                    config.FollowLibraryEnabled = document.querySelector('#FollowLibraryEnabled').checked;
-                    config.SortFeaturedByRating = document.querySelector('#SortFeaturedByRating').checked;
-                    config.PersistDiscoveredSeeds = document.querySelector('#PersistDiscoveredSeeds').checked;
-                    config.ShowIptvLiveTab = document.querySelector('#ShowIptvLiveTab').checked;
-                    config.PlaybackSource = document.querySelector('#PlaybackSource').value;
-                    return ApiClient.updatePluginConfiguration(pluginId, config);
+                    head.appendChild(whole.container);
+                    var count = document.createElement('span'); count.className = 'ptl-muted'; count.setAttribute('data-group-count', group);
+                    head.appendChild(count);
+                    card.appendChild(head);
+                    var desc = document.createElement('div'); desc.className = 'ptl-libgroup-desc ptl-muted'; desc.textContent = groupInfo[group].desc;
+                    card.appendChild(desc);
+                    var grid = document.createElement('div'); grid.className = 'ptl-libgrid';
+                    libs.forEach(function (lib) {
+                        var item = document.createElement('div'); item.className = 'ptl-lib';
+                        var box = checkbox(lib.Name.replace(/^Novedades · /, ''));
+                        box.input.setAttribute('data-library', lib.Key);
+                        box.input.setAttribute('data-library-group', group);
+                        box.input.checked = off.indexOf(lib.Key.toLowerCase()) < 0;
+                        box.input.addEventListener('change', function () { writeDisabled(); syncGroupBoxes(); updateDirty(); });
+                        item.appendChild(box.container);
+                        if (novedadesCatalog[lib.Key]) {
+                            var picker = el(novedadesCatalog[lib.Key]);
+                            picker.hidden = false;
+                            picker.setAttribute('aria-label', lib.Name + ' catalog');
+                            item.appendChild(picker);
+                        }
+                        var meta = metaLine(lib);
+                        var line = document.createElement('div'); line.className = 'ptl-lib-meta ptl-muted';
+                        line.textContent = meta.text; if (meta.tone) { line.setAttribute('data-tone', meta.tone); }
+                        item.appendChild(line);
+                        grid.appendChild(item);
+                    });
+                    card.appendChild(grid);
+                    host.appendChild(card);
+                });
+                syncGroupBoxes();
+
+                var list = el('PortalitoCustomStatus'); list.textContent = '';
+                status.Libraries.filter(function (l) { return l.Group === 'Custom'; }).forEach(function (lib) {
+                    var meta = metaLine(lib), line = document.createElement('div');
+                    line.textContent = lib.Name + (meta.text ? ' — ' + meta.text : '');
+                    list.appendChild(line);
                 });
             }
+            // ---- Live TV: one checkbox per folder of the channel's "TV en vivo" tab (from the server), plus any chosen
+            // folder it doesn't list right now, so nothing chosen disappears silently. The choice is the folder names in
+            // LiveLibraryFolders, in the order their rows take. ----
+            function liveBoxes() { return Array.prototype.slice.call(page.querySelectorAll('input[data-live-folder]')); }
+            // The saved order is the rows' order: folders still ticked keep their place, newly ticked ones go last.
+            function writeLive() {
+                var ticked = liveBoxes().filter(function (b) { return b.checked; }).map(function (b) { return b.getAttribute('data-live-folder'); });
+                var keys = ticked.map(P.folderKey);
+                var kept = P.splitList(el('LiveLibraryFolders').value).filter(function (n) { return keys.indexOf(P.folderKey(n)) >= 0; });
+                var keptKeys = kept.map(P.folderKey);
+                el('LiveLibraryFolders').value = kept.concat(ticked.filter(function (n) { return keptKeys.indexOf(P.folderKey(n)) < 0; })).join('; ');
+                syncLiveCount();
+            }
+            function syncLiveCount() {
+                var count = page.querySelector('[data-group-count="Live"]');
+                if (count) { count.textContent = liveBoxes().filter(function (b) { return b.checked; }).length + ' selected'; }
+            }
+            function applyLiveToBoxes() {
+                var chosen = P.splitList(el('LiveLibraryFolders').value).map(P.folderKey);
+                liveBoxes().forEach(function (b) { b.checked = chosen.indexOf(P.folderKey(b.getAttribute('data-live-folder'))) >= 0; });
+                syncLiveCount();
+            }
+            function liveCard(status) {
+                var chosen = P.splitList(el('LiveLibraryFolders').value);
+                var available = status.LiveFolders || [];
+                var keys = available.map(P.folderKey);
+                var missing = chosen.filter(function (n) { return keys.indexOf(P.folderKey(n)) < 0; });
+                var card = document.createElement('section'); card.className = 'ptl-libgroup';
+                var head = document.createElement('div'); head.className = 'ptl-libgroup-head';
+                var title = document.createElement('h3'); title.id = 'ptl-group-Live'; title.textContent = groupInfo.Live.title;
+                card.setAttribute('aria-labelledby', title.id);
+                head.appendChild(title);
+                var count = document.createElement('span'); count.className = 'ptl-muted'; count.setAttribute('data-group-count', 'Live');
+                head.appendChild(count);
+                card.appendChild(head);
+                var desc = document.createElement('div'); desc.className = 'ptl-libgroup-desc ptl-muted';
+                desc.textContent = groupInfo.Live.desc + (status.LiveFolders ? '' : ' (The channel\u2019s folders couldn\u2019t be read right now; showing the ones chosen.)');
+                card.appendChild(desc);
+                var grid = document.createElement('div'); grid.className = 'ptl-libgrid';
+                available.concat(missing).forEach(function (name) {
+                    var item = document.createElement('div'); item.className = 'ptl-lib';
+                    var box = checkbox(name);
+                    box.input.setAttribute('data-live-folder', name);
+                    box.input.addEventListener('change', function () { writeLive(); updateDirty(); });
+                    item.appendChild(box.container);
+                    var lib = status.Libraries.filter(function (l) { return l.Group === 'Live' && P.folderKey(l.Name.replace(/^En vivo \u00b7 /, '')) === P.folderKey(name); })[0];
+                    var meta = lib ? metaLine(lib) : { text: '', tone: '' };
+                    if (status.LiveFolders && missing.indexOf(name) >= 0) { meta = { text: '\u26A0\uFE0F Not in the channel right now', tone: 'warning' }; }
+                    else if (lib && lib.Exists && lib.Items != null) { meta = { text: lib.Items + ' channels', tone: '' }; }
+                    var line = document.createElement('div'); line.className = 'ptl-lib-meta ptl-muted';
+                    line.textContent = meta.text; if (meta.tone) { line.setAttribute('data-tone', meta.tone); }
+                    item.appendChild(line);
+                    grid.appendChild(item);
+                });
+                card.appendChild(grid);
+                // Ticked from the saved choice.
+                grid.querySelectorAll('input[data-live-folder]').forEach(function (b) {
+                    b.checked = chosen.map(P.folderKey).indexOf(P.folderKey(b.getAttribute('data-live-folder'))) >= 0;
+                });
+                var n = chosen.length;
+                count.textContent = n + ' selected';
+                return card;
+            }
+
+            el('LibrariesEnabled').addEventListener('change', syncGroupBoxes);
+            el('Catalogs').addEventListener('change', refillPickers);
+
+            // ---- Status strip. Rebuilt only when what it says changes, so a focused chip keeps its focus and screen
+            // readers aren't told the same thing every few seconds. ----
+            function ago(iso) {
+                var minutes = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
+                if (minutes < 1) { return 'just now'; }
+                if (minutes < 60) { return minutes + ' min ago'; }
+                var hours = Math.round(minutes / 60);
+                return hours < 48 ? hours + ' h ago' : Math.round(hours / 24) + ' days ago';
+            }
+            function time(iso) { return new Date(iso).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' }); }
+            var shownChips = '';
+            function renderChips(chips) {
+                var key = JSON.stringify(chips.map(function (c) { return [c.text, c.tone, c.tab]; }));
+                if (key === shownChips) { return; }
+                shownChips = key;
+                var strip = el('PortalitoStatus'); strip.textContent = '';
+                chips.forEach(function (c) {
+                    var node = document.createElement(c.tab ? 'button' : 'span');
+                    node.className = 'ptl-chip'; node.textContent = c.text;
+                    if (c.tab) { node.type = 'button'; node.addEventListener('click', function () { selectTab(c.tab, true); }); }
+                    if (c.tone) { node.setAttribute('data-tone', c.tone); }
+                    strip.appendChild(node);
+                });
+            }
+            function renderStatus(status) {
+                var chips = [], test = status.LastTest;
+                chips.push(test
+                    ? { text: marks[test.Status] + ' Connection tested ' + ago(test.At), tone: test.Status, tab: 'connection' }
+                    : { text: 'Connection not tested yet', tone: '', tab: 'connection' });
+                alertTab('connection', test && test.Status !== 'ok' ? test.Status : null);
+
+                var active = status.Libraries.filter(function (l) { return l.Active; }).length;
+                chips.push({ text: active + ' of ' + status.Libraries.length + ' libraries on', tone: '', tab: 'libraries' });
+                var problems = status.Libraries.filter(function (l) { return l.Enabled && l.Problem; });
+                if (problems.length) {
+                    chips.push({ text: marks.warning + ' ' + problems.length + (problems.length === 1 ? ' library needs' : ' libraries need') + ' attention', tone: 'warning', tab: 'libraries' });
+                }
+                alertTab('libraries', problems.length ? 'warning' : null);
+
+                var sync = status.Sync, running = !!sync && sync.State !== 'Idle', said = '';
+                if (sync) {
+                    var text;
+                    if (running) {
+                        text = 'Syncing libraries' + (sync.Progress != null ? ' · ' + Math.round(sync.Progress) + '%' : '');
+                        said = 'Syncing libraries…';
+                    } else {
+                        text = (sync.LastEnd ? 'Last sync ' + ago(sync.LastEnd) + (sync.LastResult && sync.LastResult !== 'Completed' ? ' (' + sync.LastResult + ')' : '') : 'Never synced')
+                            + (sync.NextRun ? ' · next ' + time(sync.NextRun) : '');
+                        said = text;
+                    }
+                    chips.push({ text: text, tone: sync.LastResult === 'Failed' ? 'error' : '', tab: null });
+                }
+                renderChips(chips);
+                var syncText = el('PortalitoSyncStatus');
+                if (syncText.textContent !== said) { syncText.textContent = said; }
+                el('PortalitoSyncButton').disabled = running || syncBusy;
+                return running;
+            }
+
+            // Polls only while this page is the one showing: Jellyfin keeps hidden pages in the DOM, and every way a
+            // refresh gets scheduled (timers after save/sync, a request still in flight) checks this first.
+            var active = false, pollTimer = null;
+            function schedule(ms) {
+                clearTimeout(pollTimer);
+                if (active) { pollTimer = setTimeout(function () { refreshStatus(false); }, ms); }
+            }
+            function refreshStatus(rebuild) {
+                if (!active) { return Promise.resolve(); }
+                return ApiClient.getJSON(ApiClient.getUrl('Portalito/Admin/Status')).then(function (status) {
+                    if (!active) { return; }
+                    var running = false;
+                    try {
+                        if (rebuild || !page.querySelector('input[data-library]')) { renderLibraries(status); }
+                        running = renderStatus(status);
+                    } catch (err) {
+                        console.error('Portalito: could not show the plugin status', err);
+                        renderChips([{ text: marks.error + ' Could not show the plugin status (see the browser console)', tone: 'error', tab: null }]);
+                    }
+                    schedule(running ? 5000 : 60000);
+                }, function () {
+                    if (!active) { return; }
+                    renderChips([{ text: marks.error + ' Could not read the plugin status (see the server log)', tone: 'error', tab: null }]);
+                    schedule(60000);
+                });
+            }
+            function hide() { active = false; clearTimeout(pollTimer); }
+            page.addEventListener('viewhide', hide);
+            page.addEventListener('pagehide', hide);
+            page.addEventListener('viewbeforehide', hide);
+
+            // ---- Load ----
+            function load() {
+                Dashboard.showLoadingMsg();
+                return ApiClient.getPluginConfiguration(pluginId).then(function (config) {
+                    fields.forEach(function (f) { setField(f, config[f.id]); });
+                    serverOwned.DeviceSn = false;
+                    applyDisabledToBoxes(); applyLiveToBoxes(); // boxes from an earlier visit, in case the status call fails
+                    updateIptv();
+                    return refreshStatus(true);
+                }).then(function () {
+                    takeSnapshot();
+                    Dashboard.hideLoadingMsg();
+                }, function () { Dashboard.hideLoadingMsg(); });
+            }
+            page.addEventListener('pageshow', function () {
+                active = true;
+                shownChips = '';
+                var tab = 'connection';
+                try { tab = sessionStorage.getItem('portalito-config-tab') || tab; } catch (e) { /* storage off */ }
+                selectTab(tab);
+                load();
+            });
+
+            // ---- Save ----
+            function save() {
+                return ApiClient.getPluginConfiguration(pluginId).then(function (config) {
+                    var values = collect();
+                    fields.forEach(function (f) {
+                        if (f.id in serverOwned && !serverOwned[f.id]) { return; }
+                        config[f.id] = values[f.id];
+                    });
+                    return ApiClient.updatePluginConfiguration(pluginId, config);
+                }).then(function (result) {
+                    fields.filter(function (f) { return f.type === 'list'; }).forEach(function (f) { originalLists[f.id] = getField(f); });
+                    takeSnapshot();
+                    // The server applies library changes on save; show them shortly after.
+                    setTimeout(function () { refreshStatus(true); }, 1500);
+                    return result;
+                });
+            }
+            el('PortalitoConfigForm').addEventListener('submit', function (e) {
+                e.preventDefault();
+                if (!check()) { return false; }
+                Dashboard.showLoadingMsg();
+                save().then(function (result) { Dashboard.processPluginConfigurationUpdateResult(result); }, function () { Dashboard.hideLoadingMsg(); });
+                return false;
+            });
 
             // Built with textContent, never innerHTML: the messages quote portal and network errors verbatim.
             function showResults(checks) {
-                var target = document.querySelector('#PortalitoTestResults');
+                var target = el('PortalitoTestResults');
                 target.textContent = '';
-                checks.forEach(function (check) {
+                checks.forEach(function (c) {
                     var line = document.createElement('div');
-                    line.textContent = (marks[check.Status || check.status] || '') + ' ' + (check.Name || check.name) + ': ' + (check.Message || check.message);
+                    line.textContent = (marks[c.Status || c.status] || '') + ' ' + (c.Name || c.name) + ': ' + (c.Message || c.message);
                     target.appendChild(line);
                 });
             }
 
-            document.querySelector('#PortalitoConfigPage').addEventListener('pageshow', function () {
-                Dashboard.showLoadingMsg();
-                ApiClient.getPluginConfiguration(pluginId).then(function (config) {
-                    textFields.forEach(function (name) {
-                        document.querySelector('#' + name).value = config[name] || '';
-                    });
-                    Object.keys(serverOwned).forEach(function (name) { serverOwned[name] = false; });
-                    document.querySelector('#SkipPortalTlsVerification').checked = !!config.SkipPortalTlsVerification;
-                    document.querySelector('#FollowLibraryEnabled').checked = !!config.FollowLibraryEnabled;
-                    document.querySelector('#SortFeaturedByRating').checked = !!config.SortFeaturedByRating;
-                    document.querySelector('#PersistDiscoveredSeeds').checked = !!config.PersistDiscoveredSeeds;
-                    document.querySelector('#ShowIptvLiveTab').checked = !!config.ShowIptvLiveTab;
-                    document.querySelector('#PlaybackSource').value = config.PlaybackSource || 'PortalOnly';
-                    Dashboard.hideLoadingMsg();
-                });
-            });
-
-            var rotateArmed = false;
-            document.querySelector('#PortalitoRotateButton').addEventListener('click', function () {
-                var status = document.querySelector('#PortalitoRotateStatus');
-                if (!rotateArmed) {
-                    // Two clicks instead of a confirm() dialog: it stops everything playing.
-                    rotateArmed = true;
-                    status.textContent = marks.warning + ' This stops anything playing. Click again to rotate.';
-                    return;
-                }
-                rotateArmed = false;
-                ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('Portalito/Admin/RotateSecret') }).then(function () {
-                    status.textContent = marks.ok + ' Rotated. Old stream URLs no longer work; Siguiendo files are being rewritten.';
-                }, function () {
-                    status.textContent = marks.error + ' Could not rotate (see the server log).';
-                });
-            });
-
-            document.querySelector('#PortalitoImportButton').addEventListener('click', importIntoForm);
-            document.querySelector('#PortalitoExportButton').addEventListener('click', exportCurrent);
-
-            document.querySelector('#PortalitoConfigForm').addEventListener('submit', function (e) {
-                e.preventDefault();
-                Dashboard.showLoadingMsg();
-                save().then(function (result) {
-                    Dashboard.processPluginConfigurationUpdateResult(result);
-                });
-                return false;
-            });
-
-            // Tests what's on the page, so it saves first: testing the previously saved values would report on
-            // settings the user is looking at but not what they just typed.
-            document.querySelector('#PortalitoTestButton').addEventListener('click', function () {
-                var target = document.querySelector('#PortalitoTestResults');
-                target.textContent = 'Testing...';
+            // Tests what's on the page, so it saves first.
+            el('PortalitoTestButton').addEventListener('click', function () {
+                if (!check()) { return; }
+                var target = el('PortalitoTestResults');
+                target.textContent = 'Testing…';
                 Dashboard.showLoadingMsg();
                 save().then(function () {
                     return ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('Portalito/Admin/Test'), dataType: 'json' });
@@ -439,14 +1123,82 @@
                     showResults(checks);
                     // The test may just have provisioned a device: show the serial it saved.
                     return ApiClient.getPluginConfiguration(pluginId).then(function (config) {
-                        Object.keys(serverOwned).forEach(function (name) {
-                            if (!serverOwned[name]) { document.querySelector('#' + name).value = config[name] || ''; }
-                        });
+                        if (!serverOwned.DeviceSn) { el('DeviceSn').value = config.DeviceSn || ''; takeSnapshot(); }
+                        return refreshStatus(false);
                     });
                 }, function () {
                     target.textContent = marks.error + ' The test itself could not run (see the server log).';
+                }).then(function () { Dashboard.hideLoadingMsg(); });
+            });
+
+            // Unsaved changes are saved first, so the sync works on what's on the page. One click, one sync.
+            var syncBusy = false;
+            el('PortalitoSyncButton').addEventListener('click', function () {
+                if (syncBusy) { return; }
+                if (updateDirty() && !check()) { return; }
+                var button = el('PortalitoSyncButton'), text = el('PortalitoSyncStatus');
+                syncBusy = true; button.disabled = true;
+                Dashboard.showLoadingMsg();
+                (updateDirty() ? save() : Promise.resolve()).then(function () {
+                    return ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('Portalito/Admin/SyncLibraries') });
                 }).then(function () {
+                    text.textContent = 'Sync started';
+                }, function () {
+                    text.textContent = marks.error + ' Could not start the sync (see the server log).';
+                }).then(function () {
+                    syncBusy = false;
                     Dashboard.hideLoadingMsg();
+                    setTimeout(function () { refreshStatus(false); }, 1500);
+                });
+            });
+
+            // ---- Import / export ----
+            var byKey = {};
+            fields.forEach(function (f) { byKey[P.normalizeKey(f.id)] = f; });
+            el('PortalitoImportButton').addEventListener('click', function () {
+                var status = el('PortalitoImportStatus'), text = el('ImportExportText').value, pairs;
+                if (!text.trim()) { status.textContent = 'Paste your configuration into the box first.'; return; }
+                try { pairs = P.parseEnv(text); } catch (err) { status.textContent = marks.error + ' Could not parse it. Paste PORTALITO_*=value lines or a JSON object.'; return; }
+                var known = [], ignored = 0;
+                pairs.forEach(function (p) { var f = byKey[P.normalizeKey(p[0])]; if (f) { known.push([f, p[1]]); } else { ignored++; } });
+                // Catalogs first: the Novedades pickers are filled from it.
+                known.sort(function (a, b) { return (b[0].id === 'Catalogs') - (a[0].id === 'Catalogs'); });
+                known.forEach(function (p) {
+                    var f = p[0], keepOriginal = originalLists[f.id];
+                    setField(f, p[1]);
+                    if (f.type === 'list') { originalLists[f.id] = keepOriginal; }
+                    // An empty serial in the paste doesn't wipe this server's provisioned one.
+                    if (f.id in serverOwned && String(p[1] == null ? '' : p[1]).trim()) { serverOwned[f.id] = true; }
+                });
+                refillPickers(); applyDisabledToBoxes(); applyLiveToBoxes(); updateIptv(); updateDirty();
+                status.textContent = marks.ok + ' Imported ' + known.length + ' field(s)'
+                    + (ignored ? ' (' + ignored + ' unknown key(s) ignored)' : '') + '. Review the values and press Save.';
+            });
+            el('PortalitoExportButton').addEventListener('click', function () {
+                var values = collect();
+                el('ImportExportText').value = fields.map(function (f) {
+                    var v = values[f.id];
+                    if (f.type === 'bool') { v = v ? 'true' : 'false'; }
+                    if (f.type === 'list') { v = P.splitList(v).join('; '); }
+                    return P.envKey(f.id) + '=' + (v == null ? '' : v);
+                }).join('\n');
+                el('PortalitoImportStatus').textContent = marks.ok + ' Exported the values on this page — copy them from the box.';
+            });
+
+            // ---- Rotate the signing secret: two clicks instead of a confirm() dialog, as it stops everything playing ----
+            var rotateArmed = false;
+            el('PortalitoRotateButton').addEventListener('click', function () {
+                var status = el('PortalitoRotateStatus');
+                if (!rotateArmed) {
+                    rotateArmed = true;
+                    status.textContent = marks.warning + ' This stops anything playing. Click again to rotate.';
+                    return;
+                }
+                rotateArmed = false;
+                ApiClient.ajax({ type: 'POST', url: ApiClient.getUrl('Portalito/Admin/RotateSecret') }).then(function () {
+                    status.textContent = marks.ok + ' Rotated. Old stream URLs no longer work; library files are being rewritten.';
+                }, function () {
+                    status.textContent = marks.error + ' Could not rotate (see the server log).';
                 });
             });
         })();

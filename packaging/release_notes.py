@@ -18,7 +18,7 @@ INSTALL = """
 ### Install / update
 Jellyfin → **Dashboard → Plugins → Repositories → +** →
 `https://raw.githubusercontent.com/jaheaga/portalito/main/manifest.json`, then **Catalog → Portalito**.
-Requires Jellyfin 10.11.x. Restart Jellyfin after installing.
+Requires Jellyfin 12.x. Restart Jellyfin after installing.
 
 Full history: [CHANGELOG.md](""" + REPO + "/blob/main/CHANGELOG.md)"
 

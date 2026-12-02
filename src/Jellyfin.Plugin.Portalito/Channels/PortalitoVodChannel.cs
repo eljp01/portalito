@@ -767,26 +767,12 @@ public sealed class PortalitoVodChannel : IChannel, IRequiresMediaInfoCallback, 
         }
     }
 
-    private const string AllChannelsName = "Todos los canales";
-
     /// <summary>The live categories as the portal lists them, "Todos los canales" first when it doesn't; null if unavailable.</summary>
     private async Task<IReadOnlyList<(long Id, string Name)>?> LiveCategoryListAsync(PortalitoServices services, CancellationToken cancellationToken)
     {
         try
         {
-            var payload = (await services.Portal.LiveCategoriesAsync(cancellationToken).ConfigureAwait(false)).Require();
-            var listed = PortalJson.Objects(payload["recommendList"])
-                .Select(c => (Id: long.TryParse(PortalJson.Str(c["columnId"]), NumberStyles.None, CultureInfo.InvariantCulture, out var id) ? id : (long?)null, Name: PortalJson.NonBlank(c["name"])))
-                .Where(c => c.Id is not null && c.Name is not null)
-                // The portal names its all-channels category "ChannelList" (measured 2026-09-25), which isn't for viewers.
-                .Select(c => (Id: c.Id!.Value, Name: c.Id == services.Portal.AllChannelsColumnId ? AllChannelsName : c.Name!))
-                .ToList();
-            if (listed.Count > 0 && !listed.Any(c => c.Id == services.Portal.AllChannelsColumnId))
-            {
-                listed.Insert(0, (services.Portal.AllChannelsColumnId, AllChannelsName));
-            }
-
-            return listed;
+            return await LiveFolders.ListAsync(services, cancellationToken).ConfigureAwait(false);
         }
         catch (PortalException ex)
         {

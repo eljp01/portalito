@@ -33,35 +33,43 @@ public class PortalitoProxyController : ControllerBase
     [HttpGet("live/{channel}.m3u8")]
     public Task<IActionResult> LivePlaylist(string channel, [FromQuery] long e, [FromQuery] string? s, CancellationToken cancellationToken)
         => Guard(
-            async () =>
-            {
-                var services = _provider.Get();
-                if (!services.Signer.VerifyLivePlaylist(channel, e, s))
-                {
-                    return StatusCode(StatusCodes.Status403Forbidden);
-                }
-
-                var playlist = await services.Proxy.GetLivePlaylistAsync(channel, cancellationToken).ConfigureAwait(false);
-                if (playlist.Body is null)
-                {
-                    // 409 = the shared license is playing on another device; distinct from a plain CDN failure so the
-                    // log says why a channel that worked yesterday won't start today.
-                    if (playlist.Status == System.Net.HttpStatusCode.Conflict)
-                    {
-                        _logger.LogWarning("live/{Channel}: license in use elsewhere (409); every CDN refused", channel);
-                    }
-                    else
-                    {
-                        _logger.LogWarning("live/{Channel}: no CDN served a playlist, answering {Status}", channel, (int)playlist.Status);
-                    }
-
-                    return StatusCode((int)playlist.Status);
-                }
-
-                Response.Headers.CacheControl = "no-store";
-                return Content(playlist.Body, MpegUrl);
-            },
+            () => _provider.Get().Signer.VerifyLivePlaylist(channel, e, s)
+                ? ServeLivePlaylistAsync(channel, cancellationToken)
+                : Task.FromResult<IActionResult>(StatusCode(StatusCodes.Status403Forbidden)),
             cancellationToken);
+
+    /// <summary>The same playlist as <see cref="LivePlaylist"/>, under the never-expiring signature the "En vivo" library .strm files carry.</summary>
+    [HttpGet("tv/{channel}.m3u8")]
+    public Task<IActionResult> LivePlay(string channel, [FromQuery] string? s, CancellationToken cancellationToken)
+        => Guard(
+            () => _provider.Get().Signer.VerifyLivePlay(channel, s)
+                ? ServeLivePlaylistAsync(channel, cancellationToken)
+                : Task.FromResult<IActionResult>(StatusCode(StatusCodes.Status403Forbidden)),
+            cancellationToken);
+
+    private async Task<IActionResult> ServeLivePlaylistAsync(string channel, CancellationToken cancellationToken)
+    {
+        var services = _provider.Get();
+        var playlist = await services.Proxy.GetLivePlaylistAsync(channel, cancellationToken).ConfigureAwait(false);
+        if (playlist.Body is null)
+        {
+            // 409 = the shared license is playing on another device; distinct from a plain CDN failure so the
+            // log says why a channel that worked yesterday won't start today.
+            if (playlist.Status == System.Net.HttpStatusCode.Conflict)
+            {
+                _logger.LogWarning("live/{Channel}: license in use elsewhere (409); every CDN refused", channel);
+            }
+            else
+            {
+                _logger.LogWarning("live/{Channel}: no CDN served a playlist, answering {Status}", channel, (int)playlist.Status);
+            }
+
+            return StatusCode((int)playlist.Status);
+        }
+
+        Response.Headers.CacheControl = "no-store";
+        return Content(playlist.Body, MpegUrl);
+    }
 
     // ".ts" in the PATH: FFmpeg 7.1's HLS demuxer refuses segment URLs whose path has no media extension
     // ("... is not in allowed_segment_extensions", measured live 2026-09-23 with Jellyfin's ffmpeg 7.1.4),

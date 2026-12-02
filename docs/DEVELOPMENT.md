@@ -66,8 +66,10 @@ Test data must be synthetic (neutral hosts like `host-a.test`, keys like `Portal
 
 1. `Configuration/PluginConfiguration.cs` — the property, `= string.Empty` (never a real default), with a doc
    comment.
-2. `Configuration/configPage.html` — an `<input id="X" name="X" ...>` (`type="password"` for secrets), and `X`
-   in the `textFields` array. `ConfigPageTests` fails if either is missing.
+2. `Configuration/configPage.html` — a control in the right tab (`<input id="X" type="text|password|url|checkbox" ...>`
+   with `id` first, `type="password"` for secrets; `<textarea>` for a list), and `['X', 'text|bool|select|list']` in the
+   script's field registry (`var fields = [...]`), which load, save, import, export and the unsaved-changes check all
+   walk. `ConfigPageTests` fails if either is missing or they disagree on the kind.
 3. `PortalitoRuntime.Fingerprint` — add the field, or saving it won't take effect until a restart.
 4. If the portal client needs it: `Portal/PortalOptions.cs` (record property + `FromConfiguration`).
 5. `.env.example` — a blank `PORTALITO_*` key (the import box matches keys loosely, so the derived name works).

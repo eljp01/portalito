@@ -13,24 +13,37 @@ using Microsoft.Extensions.Logging;
 namespace Jellyfin.Plugin.Portalito.Following;
 
 /// <summary>
-/// The "Portalito · Siguiendo" library itself: where its folder is, creating it, and keeping it out of every user's
-/// menus while still feeding their Next Up. Verified in Jellyfin 10.11's source: the per-user "My Media" exclusion
-/// (<c>MyMediaExcludes</c>) is read only when listing a user's libraries (<c>UserViewManager.GetUserViews</c>); Next Up
-/// (<c>TVSeriesManager</c>) and Continue Watching skip only <c>LatestItemExcludes</c>, which is never touched here.
+/// One library the plugin writes itself: its name and kind, the marker file that tells its folder is the plugin's,
+/// whether it's hidden from users' menus, and the item types whose internet metadata/image fetchers are turned off.
+/// </summary>
+public sealed record MirrorLibrarySpec(string Name, CollectionTypeOptions Type, string MarkerFile, bool Hidden, IReadOnlyList<string> ItemTypes);
+
+/// <summary>
+/// A library the plugin writes itself -- by default the "Portalito · Siguiendo" library: where its folder is, creating
+/// it, and keeping it out of every user's menus while still feeding their Next Up. Verified in Jellyfin 10.11's source:
+/// the per-user "My Media" exclusion (<c>MyMediaExcludes</c>) is read only when listing a user's libraries
+/// (<c>UserViewManager.GetUserViews</c>); Next Up (<c>TVSeriesManager</c>) and Continue Watching skip only
+/// <c>LatestItemExcludes</c>, which is never touched here. The "Novedades" libraries (<see cref="Recent.RecentLibraries"/>)
+/// use the same code with a visible spec.
 /// </summary>
 public sealed class FollowLibrary
 {
     public const string Name = "Portalito · Siguiendo";
 
+    /// <summary>The "Siguiendo" library: hidden, TV, recognized by <see cref="FollowFiles.MarkerFile"/>.</summary>
+    public static readonly MirrorLibrarySpec Siguiendo = new(Name, CollectionTypeOptions.tvshows, FollowFiles.MarkerFile, Hidden: true, new[] { "Series", "Season", "Episode" });
+
     private readonly ILibraryManager _library;
     private readonly IUserManager _users;
     private readonly ILogger _logger;
+    private readonly MirrorLibrarySpec _spec;
 
-    public FollowLibrary(ILibraryManager library, IUserManager users, ILogger logger)
+    public FollowLibrary(ILibraryManager library, IUserManager users, ILogger logger, MirrorLibrarySpec? spec = null)
     {
         _library = library;
         _users = users;
         _logger = logger;
+        _spec = spec ?? Siguiendo;
     }
 
     /// <summary>The library's folder: the configured one, else <c>portalito/siguiendo</c> under Jellyfin's data folder.</summary>
@@ -58,8 +71,8 @@ public sealed class FollowLibrary
     {
         if (FindByPath(root) is null)
         {
-            _logger.LogInformation("Creating the {Library} library at {Root}", Name, root);
-            await _library.AddVirtualFolder(Name, CollectionTypeOptions.tvshows, Options(root), refreshLibrary: false).ConfigureAwait(false);
+            _logger.LogInformation("Creating the {Library} library at {Root}", _spec.Name, root);
+            await _library.AddVirtualFolder(_spec.Name, _spec.Type, Options(root, _spec.ItemTypes), refreshLibrary: false).ConfigureAwait(false);
         }
 
         if (Find(root) is { } library)
@@ -94,7 +107,7 @@ public sealed class FollowLibrary
 
         if (physical.Count == 0)
         {
-            _logger.LogWarning("Siguiendo: Jellyfin has no folder item for {Library} yet; its files are picked up by the next library scan", Name);
+            _logger.LogWarning("Jellyfin has no folder item for the {Library} library yet; its files are picked up by the next library scan", _spec.Name);
         }
 
         var options = new MetadataRefreshOptions(directoryService);
@@ -108,7 +121,7 @@ public sealed class FollowLibrary
     /// <summary>
     /// Why <paramref name="root"/> can't be the library's folder, or null when it can. It must be the plugin's own: not a
     /// file-system root, not inside, around or equal to another library's folder (the sync would adopt and hide that
-    /// library, and force-transcode it), and either new, empty, or already holding <see cref="FollowFiles.MarkerFile"/>.
+    /// library, and force-transcode it), and either new, empty, or already holding the spec's marker file.
     /// </summary>
     public string? RootProblem(string root)
     {
@@ -118,7 +131,7 @@ public sealed class FollowLibrary
             return "it is the root of the file system";
         }
 
-        var ours = File.Exists(Path.Combine(root, FollowFiles.MarkerFile));
+        var ours = File.Exists(Path.Combine(root, _spec.MarkerFile));
         foreach (var folder in _library.GetVirtualFolders())
         {
             foreach (var location in folder.Locations.Select(l => Path.GetFullPath(l).TrimEnd(Path.DirectorySeparatorChar)))
@@ -137,21 +150,21 @@ public sealed class FollowLibrary
     }
 
     /// <summary>
-    /// Removes a "Siguiendo" library left on another folder after <c>FollowLibraryPath</c> changed (recognized by its
-    /// <see cref="FollowFiles.MarkerFile"/>): left alone it would stay hidden, stale, and feed Next Up twice. Its files
-    /// stay on disk. Returns the names removed.
+    /// Removes a library of this spec left on another folder after its path setting changed (recognized by the spec's
+    /// marker file): left alone it would stay, stale -- a hidden "Siguiendo" one would feed Next Up twice. Its files stay
+    /// on disk. Returns the names removed.
     /// </summary>
     public async Task<IReadOnlyList<string>> RemoveStaleAsync(string root)
     {
         var full = root.TrimEnd(Path.DirectorySeparatorChar);
         var stale = _library.GetVirtualFolders()
-            .Where(f => f.Locations.Any(l => File.Exists(Path.Combine(l, FollowFiles.MarkerFile)))
+            .Where(f => f.Locations.Any(l => File.Exists(Path.Combine(l, _spec.MarkerFile)))
                         && !f.Locations.Any(l => string.Equals(Path.GetFullPath(l).TrimEnd(Path.DirectorySeparatorChar), full, StringComparison.Ordinal)))
             .Select(f => f.Name)
             .ToList();
         foreach (var name in stale)
         {
-            _logger.LogInformation("Siguiendo: removing the library {Library}, left on the previous folder", name);
+            _logger.LogInformation("Removing the library {Library}, left on the previous folder", name);
             await _library.RemoveVirtualFolder(name, refreshLibrary: false).ConfigureAwait(false);
         }
 
@@ -201,9 +214,9 @@ public sealed class FollowLibrary
         => FindByPath(root)?.ItemId is { Length: > 0 } id && Guid.TryParse(id, out var guid) ? _library.GetItemById(guid) as Folder : null;
 
     /// <summary>
-    /// Keeps the library hidden from every user's menus (My Media) and lets everyone who can open the Portalito channel
-    /// read it -- a user limited to some libraries otherwise wouldn't get its episodes in Next Up. Returns how many
-    /// users changed. Users added later are covered on the next run.
+    /// Keeps a hidden spec's library out of every user's menus (My Media) and lets everyone who can open the Portalito
+    /// channel read it -- a user limited to some libraries otherwise wouldn't get its episodes in Next Up. A visible
+    /// spec's library is only shared. Returns how many users changed. Users added later are covered on the next run.
     /// </summary>
     public async Task<int> HideAndShareAsync(Guid libraryId, Guid channelId)
     {
@@ -212,7 +225,7 @@ public sealed class FollowLibrary
         {
             var dirty = false;
             var hidden = user.GetPreferenceValues<Guid>(PreferenceKind.MyMediaExcludes);
-            if (!hidden.Contains(libraryId))
+            if (_spec.Hidden && !hidden.Contains(libraryId))
             {
                 user.SetPreference(PreferenceKind.MyMediaExcludes, hidden.Append(libraryId).ToArray());
                 dirty = true;
@@ -277,9 +290,9 @@ public sealed class FollowLibrary
         return value is IEnumerable<User> list ? list.ToList() : Array.Empty<User>();
     }
 
-    private static LibraryOptions Options(string root)
+    private static LibraryOptions Options(string root, IReadOnlyList<string> itemTypes)
     {
-        var noFetchers = new[] { "Series", "Season", "Episode" }
+        var noFetchers = itemTypes
             .Select(type => new TypeOptions { Type = type, MetadataFetchers = Array.Empty<string>(), ImageFetchers = Array.Empty<string>() })
             .ToArray();
         return new LibraryOptions

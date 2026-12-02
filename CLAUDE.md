@@ -7,7 +7,8 @@ A Jellyfin 12 channel + Live TV plugin (.NET 10) for IPTV "portal" middleware. P
 
 - **Nothing service-specific in the tree.** No real portal name, hosts, keys, salts, signing constants,
   captured tokens, accounts or private paths — not in code, tests, docs or commit messages. Every such value
-  is a config field that defaults to empty (the only non-empty default, `FeaturedRows`, is generic TMDB lists). `./scripts/scrub-check.sh` must print `scrub-check: clean`, and
+  is a config field that defaults to empty (the non-empty defaults are generic: `FeaturedRows`' TMDB lists and
+  `LiveLibraryFolders`' "Colombia; Deportes"). `./scripts/scrub-check.sh` must print `scrub-check: clean`, and
   `ScrubGuardTests` enforces the same denylist in `dotnet test`. The denylist (`scripts/scrub-denylist.sha256`) is
   hashes only; the literals live in `private/scrub-denylist.txt` — never paste a token into the repo, a commit message
   or a test, not even to deny it. Test data is synthetic.
@@ -29,7 +30,7 @@ A Jellyfin 12 channel + Live TV plugin (.NET 10) for IPTV "portal" middleware. P
 - Jellyfin sorts channel items with the client's sort (A–Z by default); a listing's order is ignored. The only lever is
   rewriting the request's sort (`FeaturedSortFilter`, Destacado rows by rating), and that sorts on the *saved* item,
   whose fields Jellyfin copies only when it first creates it.
-- A new setting needs the property, a page input + `textFields` entry, the runtime `Fingerprint`, and a
-  `.env.example` key (checklist in docs/DEVELOPMENT.md).
+- A new setting needs the property, a page control + an entry in the page script's field registry (`var fields`), the
+  runtime `Fingerprint` (if it changes the portal services), and a `.env.example` key (checklist in docs/DEVELOPMENT.md).
 - The release workflow commits `manifest.json` to `main` after a tag — pull before pushing again.
 - Updating a server: wait until `GET /Packages` shows the new version *before* uninstalling the old one.

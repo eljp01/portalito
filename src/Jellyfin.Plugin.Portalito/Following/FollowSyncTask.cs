@@ -41,7 +41,7 @@ namespace Jellyfin.Plugin.Portalito.Following;
 public sealed class FollowSyncTask : IScheduledTask
 {
     /// <summary>How often a followed show's episode list is refetched from the portal (new episodes, new seasons).</summary>
-    public static readonly TimeSpan RefreshEvery = TimeSpan.FromHours(12);
+    public static readonly TimeSpan RefreshEvery = ShowMirror.RefreshEvery;
 
     private readonly IChannelManager _channels;
     private readonly ILibraryManager _library;
@@ -157,7 +157,7 @@ public sealed class FollowSyncTask : IScheduledTask
         var follow = FollowPlanner.Plan(activity, DateTime.UtcNow);
         progress.Report(20);
 
-        var writer = new FollowWriter(root, (url, ct) => DownloadAsync(services, url, ct));
+        var writer = new FollowWriter(root, (url, ct) => ShowMirror.DownloadAsync(services, url, ct));
         var changed = false;
         foreach (var gone in _store.All.Where(s => !follow.Contains(s.ShowId)).ToList())
         {
@@ -176,11 +176,12 @@ public sealed class FollowSyncTask : IScheduledTask
             }
         }
 
-        var stamp = FilesStamp(services);
+        var stamp = ShowMirror.FilesStamp(services);
+        var mirror = new ShowMirror(_runtimes, _logger, "Siguiendo");
         for (var i = 0; i < follow.Count; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            changed |= await MirrorAsync(services, writer, root, follow[i], stamp, cancellationToken).ConfigureAwait(false);
+            changed |= await mirror.MirrorAsync(services, writer, _store, root, follow[i], stamp, adjust: null, cancellationToken).ConfigureAwait(false);
             progress.Report(20 + (60.0 * (i + 1) / follow.Count));
         }
 
@@ -373,7 +374,7 @@ public sealed class FollowSyncTask : IScheduledTask
 
         try
         {
-            var seasons = await SeasonsAsync(services, seasonId, cancellationToken).ConfigureAwait(false);
+            var seasons = await ShowMirror.SeasonsAsync(services, seasonId, cancellationToken).ConfigureAwait(false);
             var showId = seasons[0].ContentId;
             foreach (var season in seasons)
             {
@@ -388,192 +389,6 @@ public sealed class FollowSyncTask : IScheduledTask
             _logger.LogWarning("Siguiendo: couldn't tell which show season {Season} belongs to ({Reason})", seasonId, ex.Message);
             return null;
         }
-    }
-
-    /// <summary>A show's seasons, lowest number first (the first one's contentId is the show's id); just the given one when the portal lists none.</summary>
-    private static async Task<IReadOnlyList<(string ContentId, int? Number)>> SeasonsAsync(PortalitoServices services, string contentId, CancellationToken cancellationToken)
-    {
-        var detail = (await services.Portal.DetailAsync(contentId, type: "0", cancellationToken: cancellationToken).ConfigureAwait(false)).Require();
-        var asset = detail["assetData"] as JsonObject ?? detail;
-        var seasons = PortalJson.Objects(asset["sameSeasonSeriesList"])
-            .Select(s => (ContentId: PortalJson.Str(s["contentId"]), Number: PortalJson.Int(s["seasonNumber"])))
-            .Where(s => VodItemId.IsSafePart(s.ContentId))
-            .Select(s => (ContentId: s.ContentId!, s.Number))
-            .DistinctBy(s => s.ContentId)
-            .OrderBy(s => s.Number ?? int.MaxValue)
-            .ThenBy(s => s.ContentId, StringComparer.Ordinal)
-            .ToList();
-        return seasons.Count > 0 ? seasons : new[] { (contentId, (int?)null) };
-    }
-
-    /// <summary>
-    /// What the files of a show depend on besides the portal's data: the file format and how the .strm URLs are signed
-    /// (secret and base URL). A show written under another stamp is rewritten on the next run, not up to
-    /// <see cref="RefreshEvery"/> later -- with a new signing secret or address every old .strm would fail until then.
-    /// </summary>
-    internal static string FilesStamp(PortalitoServices services)
-        => FilesFormat + ":" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(services.Signer.PlayUrl("stamp", string.Empty))))[..16];
-
-    /// <summary>Bumped when what the files hold changes. "2": tvshow.nfo carries a Custom id and the hidden tag (0.1.1.6).</summary>
-    private const string FilesFormat = "3";
-
-    /// <summary>Writes (or refreshes) one followed show's files; returns whether any file changed.</summary>
-    private async Task<bool> MirrorAsync(PortalitoServices services, FollowWriter writer, string root, string showId, string stamp, CancellationToken cancellationToken)
-    {
-        var known = _store.Get(showId);
-        if (known is not null && known.Stamp == stamp && DateTime.UtcNow - known.RefreshedUtc < RefreshEvery && Directory.Exists(Path.Combine(root, known.Folder)))
-        {
-            return false;
-        }
-
-        try
-        {
-            var (show, seasonIds, emptySeasons) = await BuildShowAsync(services, showId, cancellationToken).ConfigureAwait(false);
-            if (show.Episodes.Count == 0)
-            {
-                _logger.LogWarning("Siguiendo: the portal lists no episodes for {Show} right now; leaving it as it was", show.Name);
-                return false;
-            }
-
-            // A season that has episodes on disk but none in this answer is a portal glitch far more often than a removal:
-            // writing it would delete that season's files, and the next scan its episodes (and their place in Next Up).
-            if (known is not null && emptySeasons.FirstOrDefault(n => SeasonHasFiles(root, known.Folder, n)) is var lost and > 0)
-            {
-                _logger.LogWarning("Siguiendo: the portal lists no episodes for season {Season} of {Show} right now; leaving the show as it was", lost, show.Name);
-                return false;
-            }
-
-            var changed = await writer.WriteAsync(show, services.Signer.PlayUrl, known?.Folder, cancellationToken).ConfigureAwait(false);
-            var now = DateTime.UtcNow;
-            _store.Set(new FollowedShow(showId, show.Name, FollowFiles.ShowFolder(show.Name, showId), seasonIds, known?.AddedUtc ?? now, now, stamp));
-            if (known is null)
-            {
-                _logger.LogInformation("Siguiendo: now following {Show} ({Episodes} episodes)", show.Name, show.Episodes.Count);
-            }
-
-            return changed;
-        }
-        catch (Exception ex) when (ex is PortalException or IOException or UnauthorizedAccessException)
-        {
-            _logger.LogWarning(ex, "Siguiendo: couldn't mirror show {Show}; trying again on the next run", known?.Name ?? showId);
-            return false;
-        }
-    }
-
-    private static bool SeasonHasFiles(string root, string folder, int season)
-    {
-        var dir = Path.Combine(root, folder, FollowFiles.SeasonFolder(season));
-        return Directory.Exists(dir) && Directory.EnumerateFiles(dir, "*.strm").Any();
-    }
-
-    /// <summary>
-    /// A show as the library files describe it: its metadata from the first season, and every season's episodes; plus the
-    /// numbers of the seasons the portal listed with no episodes.
-    /// </summary>
-    private async Task<(MirrorShow Show, IReadOnlyList<string> SeasonIds, IReadOnlyList<int> EmptySeasons)> BuildShowAsync(PortalitoServices services, string showId, CancellationToken cancellationToken)
-    {
-        var detail = (await services.Portal.DetailAsync(showId, type: "0", cancellationToken: cancellationToken).ConfigureAwait(false)).Require();
-        var asset = detail["assetData"] as JsonObject ?? detail;
-        var seasons = await SeasonsAsync(services, showId, cancellationToken).ConfigureAwait(false);
-        var name = SeasonGrouping.StripSeasonForDisplay(PortalJson.NonBlank(asset["name"]) ?? showId);
-        if (name.Length == 0)
-        {
-            name = showId;
-        }
-
-        var poster = PortalJson.PosterUrl(asset);
-        var plot = PortalJson.NonBlank(asset["description"]);
-        var year = PortalJson.Year(asset["releaseTime"]);
-        var artwork = TmdbArtwork.None;
-        int? tmdbId = null;
-        if (services.Tmdb is { } tmdb)
-        {
-            // TMDB fills what the portal leaves blank, and gives the show the landscape art and episode stills a local
-            // library's series has. Looked up for every show (both calls are cached).
-            var alias = PortalJson.NonBlank(asset["alias"]) is { } a ? SeasonGrouping.StripSeasonForDisplay(a) : null;
-            try
-            {
-                if (await tmdb.LookupAsync(new TitleQuery(name, alias, year, IsSeries: true, PortalJson.ImdbId(asset["keyWords"])), cancellationToken).ConfigureAwait(false) is { } info)
-                {
-                    poster ??= info.PosterUrl;
-                    plot ??= info.Overview;
-                    tmdbId = info.Id;
-                    if (info.Id is { } id)
-                    {
-                        artwork = await tmdb.ArtworkAsync(id, cancellationToken).ConfigureAwait(false);
-                    }
-                }
-            }
-            catch (Exception ex) when (IsTmdbFailure(ex, cancellationToken))
-            {
-                _logger.LogDebug("Siguiendo: no TMDB fallback for {Show} ({Reason})", name, ex.Message);
-            }
-        }
-
-        var backdrop = artwork.BackdropUrl ?? PortalJson.BackdropUrl(asset);
-
-        var episodes = new List<MirrorEpisode>();
-        var emptySeasons = new List<int>();
-        var taken = new HashSet<(int, int)>();
-        foreach (var (seasonId, _) in seasons)
-        {
-            var listing = await services.Portal.SeasonAsync(seasonId, cancellationToken).ConfigureAwait(false);
-            if (listing.Episodes.Count == 0)
-            {
-                emptySeasons.Add(listing.SeasonNumber);
-            }
-
-            var tmdbSeason = TmdbSeason.None;
-            if (tmdbId is { } tvId && listing.Episodes.Count > 0 && services.Tmdb is { } client)
-            {
-                try
-                {
-                    tmdbSeason = await client.SeasonAsync(tvId, listing.SeasonNumber, cancellationToken).ConfigureAwait(false);
-                }
-                catch (Exception ex) when (IsTmdbFailure(ex, cancellationToken))
-                {
-                    _logger.LogDebug("Siguiendo: no TMDB stills for {Show} season {Season} ({Reason})", name, listing.SeasonNumber, ex.Message);
-                }
-            }
-
-            for (var i = 0; i < listing.Episodes.Count; i++)
-            {
-                var e = listing.Episodes[i];
-                var episodeId = PortalJson.Str(e["contentId"]);
-                var number = PortalJson.Int(e["seriesNumber"]) is > 0 and var n ? n : i + 1;
-                if (!VodItemId.IsSafePart(episodeId) || !taken.Add((listing.SeasonNumber, number)))
-                {
-                    continue;
-                }
-
-                long? runtime = _runtimes.TryGet(episodeId!, out var knownRuntime) ? knownRuntime.Ticks : RuntimeStore.ParseDuration(PortalJson.Str(e["duration"]));
-                DateTime? aired = PortalJson.Str(e["releaseTime"]) is { } released && DateTime.TryParse(released, CultureInfo.InvariantCulture, DateTimeStyles.None, out var date) ? date : null;
-                episodes.Add(new MirrorEpisode(
-                    seasonId,
-                    episodeId!,
-                    listing.SeasonNumber,
-                    number,
-                    FollowFiles.EpisodeTitle(PortalJson.Str(e["name"]), listing.ShowName ?? name, number),
-                    PortalJson.NonBlank(e["description"]),
-                    runtime,
-                    PortalJson.PosterUrl(e) ?? FollowFiles.StillFor(number, listing.Episodes.Count, tmdbSeason.EpisodeCount, tmdbSeason.Stills),
-                    aired));
-            }
-        }
-
-        var genres = PortalJson.CommaList(asset["tags"]).Select(GenreLabels.ToSpanish).ToList();
-        var show = new MirrorShow(showId, name, episodes, plot, year, genres, poster, backdrop, artwork.ThumbUrl ?? backdrop, artwork.LogoUrl);
-        return (show, seasons.Select(s => s.ContentId).ToList(), emptySeasons);
-    }
-
-    /// <summary>A TMDB failure the sync carries on through without art (never the sync's own cancellation).</summary>
-    private static bool IsTmdbFailure(Exception ex, CancellationToken cancellationToken)
-        => ex is HttpRequestException or System.Text.Json.JsonException || (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested);
-
-    private static async Task<byte[]?> DownloadAsync(PortalitoServices services, string url, CancellationToken cancellationToken)
-    {
-        using var response = await services.Proxy.OpenImageAsync(new Uri(url), cancellationToken).ConfigureAwait(false);
-        return response.IsSuccessStatusCode ? await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false) : null;
     }
 
     /// <summary>How many episodes one run gets ready, each a portal play call and a probe; the rest wait for the next run.</summary>

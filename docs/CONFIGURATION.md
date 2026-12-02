@@ -1,8 +1,11 @@
 # Configuration reference
 
 All settings live on **Dashboard → Plugins → Portalito** and are persisted by Jellyfin in the plugin's
-config XML. Nothing service-specific is baked into the build: every field defaults to empty (or `false`) — the one
-exception is `FeaturedRows`, whose default is a set of generic TMDB lists — and the plugin is inert until
+config XML. The page has five tabs -- **Connection** (portal, account, device; protocol details folded under
+*Advanced* sections), **Home & libraries**, **Channel** (TMDB, Destacado, guide), **IPTV** and **Maintenance**
+(import/export, network, signing secret) -- a status strip at the top (last connection test, libraries on, library
+sync) and a Save bar that stays at the bottom and says when there are unsaved changes. Nothing service-specific is baked into the build: every field defaults to empty (or `false`) — the one
+exceptions are `FeaturedRows`, whose default is a set of generic TMDB lists, and `LiveLibraryFolders` (`Colombia; Deportes`) — and the plugin is inert until
 the required ones are set. Saving takes effect immediately — no restart.
 
 Each field also has a `.env`-style key (`PORTALITO_*`, listed in [`.env.example`](../.env.example)) used by
@@ -91,6 +94,43 @@ plugin. A wrong value only shows up as live streams that won't play (VOD doesn't
 | `FollowLibraryEnabled` | `PORTALITO_FOLLOW_LIBRARY_ENABLED` | On by default. Keeps a TV library, hidden from every user's menus, mirroring only the series people watch in the channel (played in the last 60 days, or marked favorite), so they reach Jellyfin's **Next Up**, which never reads channels. Off stops the sync; it doesn't delete the library (Dashboard → Libraries). How it works: [ARCHITECTURE.md](ARCHITECTURE.md#next-up-the-hidden-portalito--siguiendo-library). |
 | `FollowLibraryPath` | `PORTALITO_FOLLOW_LIBRARY_PATH` | Where that library's .strm/.nfo files and posters go. Empty = `portalito/siguiendo` under Jellyfin's data folder. Jellyfin must be able to write it. |
 
+## Home-screen libraries
+
+On the page: **Home & libraries** tab. Jellyfin's **Recently added** home rows, like Next Up, are built per library and
+never read channels, so Portalito keeps small visible libraries of its own (.strm links, .nfo files and artwork, no
+video). They're grouped into **Novedades**, **Movie genres**, **Series** and **Streaming platforms**, one checkbox each
+(plus one per group); every library is **on by default**. Saving applies the change right away: a library switched off
+is removed (with its files) within seconds, one switched on is filled by a sync queued at once (a few minutes per
+library). Watched movies that were only in a removed library lose their watch state; series keep theirs. The page shows
+each library's title count, and why one switched on can't be built ("Choose a catalog", "Needs a TMDB API key"): such a
+library is kept as it is (not refreshed) until it can be built again -- only switching it off removes it. Nothing is
+removed while the plugin isn't configured. How it
+works: [ARCHITECTURE.md](ARCHITECTURE.md#recently-added-the-novedades-libraries).
+
+| Library | Group | Key | Source |
+|---|---|---|---|
+| Novedades · Series / · Películas / · Anime | Novedades | `novedades-series`, `novedades-movies`, `novedades-anime` | the catalog chosen for each (below): the best-rated of its recent releases |
+| Acción, Comedia, Terror, Ciencia ficción, Romance, Animación, Documentales, Familiares | Movie genres | `genre-action`, `genre-comedy`, `genre-horror`, `genre-scifi`, `genre-romance`, `genre-animation`, `genre-documentary`, `genre-family` | TMDB discover by genre (100+ votes; 50 for documentaries) |
+| Series populares, Series mejor valoradas, Series coreanas, En emisión hoy | Series | `series-popular`, `series-top`, `series-korean`, `series-airing` | TMDB popular / top rated / Korean / airing today |
+| Netflix, Apple TV, Disney+, Prime Video, HBO Max, Paramount+ | Streaming platforms | `platform-netflix`, `platform-apple`, `platform-disney`, `platform-prime`, `platform-hbo`, `platform-paramount` | each network's own series on TMDB |
+| En vivo · Colombia, En vivo · Deportes (by default; any folder of the channel's **TV en vivo** tab) | TV en vivo | — (chosen by name in `LiveLibraryFolders`) | that folder's live channels, as logo cards; last of all |
+
+| Field | `.env` key | What it is |
+|---|---|---|
+| `LibrariesEnabled` | `PORTALITO_LIBRARIES_ENABLED` | On by default. The master switch: off removes every home-screen library (not Siguiendo). |
+| `DisabledLibraries` | `PORTALITO_DISABLED_LIBRARIES` | Empty by default (all on). The built-in libraries switched off, by key (table above), comma-separated -- what the checkboxes write. A library added in a later version arrives switched on. |
+| `LiveLibraryFolders` | `PORTALITO_LIVE_LIBRARY_FOLDERS` | `Colombia; Deportes` by default. The channel's **TV en vivo** folders kept as libraries, one each ("En vivo · Deportes"), `;`-separated, matched by name in any case, accents optional; the page lists the channel's folders as checkboxes. Each holds the folder's channels as `.strm` links to the live stream (no video, no recording), with the channel's logo as a square card, and goes below every other library. A channel there plays like in the channel and never lands in "Continue watching". A name the channel doesn't list is skipped (its library is kept as it was). |
+| `RecentSeriesCatalog` | `PORTALITO_RECENT_SERIES_CATALOG` | The catalog (code or label from `Catalogs`; a picker on the page) **Novedades · Series** reads: the best-rated shows with a season released in the last 30 days (widening to 60, then 90, when fewer than 15 qualify), with 25+ TMDB votes, up to 40, each with all its episodes. Empty leaves the library out. Without a TMDB key: the newest instead. |
+| `RecentMoviesCatalog` | `PORTALITO_RECENT_MOVIES_CATALOG` | The same for **Novedades · Películas**: up to 60 movies. |
+| `RecentAnimeCatalog` | `PORTALITO_RECENT_ANIME_CATALOG` | The same for **Novedades · Anime** (only the catalog's series; 10 TMDB votes suffice). |
+| `CategoryLibraries` | `PORTALITO_CATEGORY_LIBRARIES` | Empty by default. **Custom libraries**, added after the built-in ones, one per line (or `;`-separated): a Destacado row's label, optionally renamed (`Películas populares = Populares`), or a row of its own in Destacado's syntax (`Western \| discover-movies \| genre=37`). A row of series becomes a TV library, of movies a movie library; a mixed row (trending) can't. Removing a line removes its library. |
+| `RecentLibraryPath` | `PORTALITO_RECENT_LIBRARY_PATH` | Where these libraries' files go, one sub-folder each. Empty = `portalito/novedades` under Jellyfin's data folder. Jellyfin must be able to write it. |
+
+Each row library holds up to 150 titles, newest release first; the genre, series and platform ones need the TMDB key.
+They're placed after the server's own libraries, in the order above (custom libraries after the platforms, live TV
+last); a library switched back on returns to its place.
+**Sync libraries now** on the page runs the sync by hand; otherwise it runs daily at 04:00.
+
 ## Server / network
 
 | Field | `.env` key | What it is |
@@ -99,11 +139,11 @@ plugin. A wrong value only shows up as live streams that won't play (VOD doesn't
 | `ProxyBaseUrl` | `PORTALITO_PROXY_BASE_URL` | How Jellyfin's own ffmpeg reaches this server's proxy, e.g. `http://127.0.0.1:8096`. Empty = the server's own local address (port, HTTPS and base path included). Must be `http(s)://`. |
 | `EpgTimeZone` | `PORTALITO_EPG_TIME_ZONE` | IANA zone the portal's guide times are in (they carry none), e.g. `America/Bogota`. Empty = the server's zone. |
 | `SkipPortalTlsVerification` | `PORTALITO_SKIP_PORTAL_TLS_VERIFICATION` | Off by default. Turn on only if the portal hosts present invalid certificates — without verification, anyone on the network path can capture the login. |
-| `ProxySigningSecret` | — | Generated and saved on first use; signs the proxy URLs (including the Siguiendo library's .strm files). Not editable on the page; **Advanced → Rotate signing secret** replaces it, revoking every URL handed out, and rewrites the Siguiendo files right away. |
+| `ProxySigningSecret` | — | Generated and saved on first use; signs the proxy URLs (including the Siguiendo library's .strm files). Not editable on the page; **Maintenance → Rotate signing secret** replaces it, revoking every URL handed out, and rewrites the Siguiendo files right away. |
 
 ## Import / export
 
-The **Import / export configuration** box at the top of the page runs entirely in the browser:
+The **Import / export** box (Maintenance tab) runs entirely in the browser:
 
 - **Import into form** — paste `.env` lines (`PORTALITO_*=value`, `#` comments ignored, split on the first
   `=`) or a JSON object; every recognized key fills its field. Keys are matched loosely (case, the
@@ -111,8 +151,9 @@ The **Import / export configuration** box at the top of the page runs entirely i
   press **Save**.
 - **Export current values** — writes the page's current values as `.env` lines, to copy to another server.
 
-Don't put a comment after a value on the same line: everything after the first `=` is the value. A key with an
-empty value clears its field — e.g. `PORTALITO_FEATURED_ROWS=` turns the default Destacado rows off.
+A comment after a value (whitespace, then `#`) is ignored, as in `.env.example`; quote a value that contains ` #`
+(`"a # b"`). A key with an empty value clears its field — e.g. `PORTALITO_FEATURED_ROWS=` turns the default Destacado
+rows off — except a yes/no setting, which goes back to its default.
 
 ## Save and test connection
 

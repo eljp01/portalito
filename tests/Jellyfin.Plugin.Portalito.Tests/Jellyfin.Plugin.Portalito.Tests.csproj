@@ -12,6 +12,8 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
     <PackageReference Include="xunit" Version="2.9.2" />
+    <!-- Runs the config page's pure script helpers (import/export) in ConfigPageTests. Test-only. -->
+    <PackageReference Include="Jint" Version="4.1.0" />
     <!-- The plugin compiles against Jellyfin's SkiaSharp; the tests need a real runtime copy to render with. -->
     <PackageReference Include="SkiaSharp" Version="3.116.1" />
     <PackageReference Include="SkiaSharp.NativeAssets.Linux" Version="3.116.1" />

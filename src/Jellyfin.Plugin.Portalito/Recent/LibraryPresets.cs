@@ -1,0 +1,81 @@
+namespace Jellyfin.Plugin.Portalito.Recent;
+
+/// <summary>The groups the config page shows the home-screen libraries in, in home-screen order.</summary>
+public enum LibraryGroup
+{
+    /// <summary>The three ranked "Novedades" libraries, each fed by a portal catalog.</summary>
+    Novedades,
+
+    /// <summary>Movie genres (TMDB discover rows).</summary>
+    Genres,
+
+    /// <summary>Series categories (popular, best rated, Korean, airing today).</summary>
+    Series,
+
+    /// <summary>Streaming platforms' originals.</summary>
+    Platforms,
+
+    /// <summary>Rows the user added themselves (<c>CategoryLibraries</c>).</summary>
+    Custom,
+
+    /// <summary>Live TV: one library per chosen "TV en vivo" folder of the channel (<c>LiveLibraryFolders</c>), last of all.</summary>
+    Live,
+}
+
+/// <summary>
+/// A built-in home-screen library: a stable <see cref="Key"/> (what <c>DisabledLibraries</c> lists), its library name,
+/// its group, and -- except for the Novedades ones, which read a catalog -- the TMDB row that fills it, in Destacado's
+/// syntax. Each carries its own row, so it doesn't depend on what is left in <c>FeaturedRows</c>.
+/// </summary>
+public sealed record LibraryPreset(string Key, string Name, LibraryGroup Group, string? Row = null);
+
+/// <summary>
+/// The built-in libraries, in the order they take in a user's library list and home screen after the server's own ones
+/// (owner decision 2026-12-01): Novedades Series, Películas, Anime; then movie genres; then series; then platforms (then
+/// the custom libraries, and the live TV ones last of all). All
+/// are on unless listed in <c>DisabledLibraries</c>, so one added in a later version arrives switched on. The rows are
+/// generic public TMDB lists.
+/// </summary>
+public static class LibraryPresets
+{
+    public const string NovedadesSeries = "novedades-series";
+    public const string NovedadesMovies = "novedades-movies";
+    public const string NovedadesAnime = "novedades-anime";
+
+    // Shows that aren't series people binge: kids, news, reality and talk shows.
+    private const string NotSeries = "nogenre=10762,10763,10764,10767";
+
+    public static readonly IReadOnlyList<LibraryPreset> All = new LibraryPreset[]
+    {
+        new(NovedadesSeries, "Novedades · Series", LibraryGroup.Novedades),
+        new(NovedadesMovies, "Novedades · Películas", LibraryGroup.Novedades),
+        new(NovedadesAnime, "Novedades · Anime", LibraryGroup.Novedades),
+
+        new("genre-action", "Acción", LibraryGroup.Genres, "Acción | discover-movies | genre=28 minvotes=100"),
+        new("genre-comedy", "Comedia", LibraryGroup.Genres, "Comedia | discover-movies | genre=35 minvotes=100"),
+        new("genre-horror", "Terror", LibraryGroup.Genres, "Terror | discover-movies | genre=27 minvotes=100"),
+        new("genre-scifi", "Ciencia ficción", LibraryGroup.Genres, "Ciencia ficción | discover-movies | genre=878 minvotes=100"),
+        new("genre-romance", "Romance", LibraryGroup.Genres, "Romance | discover-movies | genre=10749 minvotes=100"),
+        new("genre-animation", "Animación", LibraryGroup.Genres, "Animación | discover-movies | genre=16 minvotes=100"),
+        new("genre-documentary", "Documentales", LibraryGroup.Genres, "Documentales | discover-movies | genre=99 minvotes=50"),
+        new("genre-family", "Familiares", LibraryGroup.Genres, "Familiares | discover-movies | genre=10751 minvotes=100"),
+
+        new("series-popular", "Series populares", LibraryGroup.Series, "Series populares | popular-tv"),
+        new("series-top", "Series mejor valoradas", LibraryGroup.Series, "Series mejor valoradas | top-tv"),
+        new("series-korean", "Series coreanas", LibraryGroup.Series, "Series coreanas | discover-tv | country=KR nogenre=16,10764,10767 minvotes=20"),
+        new("series-airing", "En emisión hoy", LibraryGroup.Series, "En emisión hoy | airing-today"),
+
+        new("platform-netflix", "Netflix", LibraryGroup.Platforms, "Originales Netflix | discover-tv | network=netflix " + NotSeries + " minvotes=100"),
+        new("platform-apple", "Apple TV", LibraryGroup.Platforms, "Apple TV+ | discover-tv | network=apple " + NotSeries + " minvotes=100"),
+        new("platform-disney", "Disney+", LibraryGroup.Platforms, "Disney+ | discover-tv | network=disney " + NotSeries + " minvotes=100"),
+        new("platform-prime", "Prime Video", LibraryGroup.Platforms, "Prime Video | discover-tv | network=prime " + NotSeries + " minvotes=100"),
+        new("platform-hbo", "HBO Max", LibraryGroup.Platforms, "HBO | discover-tv | network=hbo " + NotSeries + " minvotes=100"),
+        new("platform-paramount", "Paramount+", LibraryGroup.Platforms, "Paramount+ | discover-tv | network=paramount " + NotSeries + " minvotes=100"),
+    };
+
+    /// <summary>The keys listed in <c>DisabledLibraries</c> (comma, semicolon or whitespace separated; any case).</summary>
+    public static HashSet<string> Disabled(string? configured)
+        => (configured ?? string.Empty)
+            .Split(new[] { ',', ';', ' ', '\n', '\r', '\t' }, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+}

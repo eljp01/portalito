@@ -27,14 +27,18 @@ public sealed class DiscoveryBrowser
 
     private readonly TmdbClient _tmdb;
     private readonly TtlCache<IReadOnlyList<RowTitle>> _rows;
+
+    // A TMDB title's portal match hardly ever changes, so it's kept a week; a miss only a day (the portal may add it).
     private readonly TtlCache<JsonObject> _titles;
+    private readonly TtlCache<JsonObject> _misses;
 
     public DiscoveryBrowser(TmdbClient tmdb, TimeProvider clock, IReadOnlyList<FeaturedRow> rows)
     {
         _tmdb = tmdb;
         Rows = rows;
-        _rows = new TtlCache<IReadOnlyList<RowTitle>>(clock, TimeSpan.FromHours(6), capacity: Math.Max(rows.Count, 1));
-        _titles = new TtlCache<JsonObject>(clock, TimeSpan.FromDays(1), capacity: 5_000);
+        _rows = new TtlCache<IReadOnlyList<RowTitle>>(clock, TimeSpan.FromHours(6), capacity: Math.Max(rows.Count, 1) + 64);
+        _titles = new TtlCache<JsonObject>(clock, TimeSpan.FromDays(7), capacity: 20_000);
+        _misses = new TtlCache<JsonObject>(clock, TimeSpan.FromDays(1), capacity: 20_000);
     }
 
     public IReadOnlyList<FeaturedRow> Rows { get; }
@@ -116,15 +120,22 @@ public sealed class DiscoveryBrowser
     /// TMDB's order kept, one entry per show, capped at <see cref="RowCap"/>. Each title carries TMDB's rating from the
     /// list itself (no extra calls): the portal often sends no score, and the row is ordered by rating.
     /// </summary>
-    public async Task<IReadOnlyList<RowTitle>> RowAsync(PortalClient portal, int rowIndex, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<RowTitle>> RowAsync(PortalClient portal, int rowIndex, CancellationToken cancellationToken)
+        => RowAsync(portal, Rows[rowIndex], RowCap, TmdbLists.MaxPages, cancellationToken);
+
+    /// <summary>
+    /// The same for any row (a configured one, or one a library defines itself), up to <paramref name="cap"/> titles from at
+    /// most <paramref name="maxPages"/> TMDB pages -- a library holds more titles than a browsing row.
+    /// </summary>
+    public async Task<IReadOnlyList<RowTitle>> RowAsync(PortalClient portal, FeaturedRow definition, int cap, int maxPages, CancellationToken cancellationToken)
     {
-        var key = rowIndex.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var key = string.Join('|', definition.Label, definition.Source, string.Join(' ', definition.Params.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => p.Key + "=" + p.Value)), cap, maxPages);
         if (_rows.TryGet(key, out var cached))
         {
             return cached;
         }
 
-        var entries = await _tmdb.ListAsync(Rows[rowIndex], cancellationToken).ConfigureAwait(false);
+        var entries = await _tmdb.ListAsync(definition, maxPages, cancellationToken).ConfigureAwait(false);
         var matches = new JsonObject?[entries.Count];
         var failed = 0;
         using var gate = new SemaphoreSlim(SearchConcurrency);
@@ -156,7 +167,7 @@ public sealed class DiscoveryBrowser
             }
 
             row.Add(new RowTitle(match, entries[i].Rating));
-            if (row.Count >= RowCap)
+            if (row.Count >= cap)
             {
                 break;
             }
@@ -218,7 +229,12 @@ public sealed class DiscoveryBrowser
         var key = (entry.IsSeries ? "tv:" : "movie:") + entry.Id;
         if (_titles.TryGet(key, out var cached))
         {
-            return (ReferenceEquals(cached, NoMatch) ? null : cached, false);
+            return (cached, false);
+        }
+
+        if (_misses.TryGet(key, out _))
+        {
+            return (null, false);
         }
 
         // Search by the Spanish title first, then the English and original ones -- whichever the portal filed it under.
@@ -252,7 +268,7 @@ public sealed class DiscoveryBrowser
             }
         }
 
-        _titles.Set(key, NoMatch);
+        _misses.Set(key, NoMatch);
         return (null, false);
     }
 

@@ -1,5 +1,101 @@
 # Changelog
 
+## 1.0.0.0 — 2026-12-02
+
+**Portalito 1.0** — the first stable release. Jellyfin's home screen now fills up like a streaming service, with rows of
+new releases, genres, series, streaming platforms and live TV, and every setting lives in a redesigned page with a
+checkbox for each row.
+
+Portalito turns an IPTV portal into Jellyfin content: a **Portalito VOD** channel (Descubrir, Destacado, TV en vivo
+and, optionally, TV IPTV), a **Live TV** tuner with guide, the whole catalog in Jellyfin's search, Next Up and Continue
+Watching for what you watch in the channel, and now home-screen rows. Every stream goes through the plugin's own
+signed proxy, so no portal credential ever reaches a client.
+
+### New: home-screen rows
+
+Jellyfin builds its "Recently added" home rows from libraries only, never from channels. Portalito now keeps small
+libraries of its own -- `.strm` links, `.nfo` files and artwork, no video files, nothing recorded -- so each one gets
+its own row:
+
+- **Novedades · Series / Películas / Anime**: the best-rated recent releases of a catalog you pick ("del momento":
+  released in the last 30 days, widening to 60 and 90 when the month is thin, with enough TMDB votes that obscure
+  titles stay out), best first. Up to 40 shows (with every episode) or 60 movies. Without a TMDB key, simply the newest.
+- **Movie genres**: Acción, Comedia, Terror, Ciencia ficción, Romance, Animación, Documentales, Familiares.
+- **Series**: Series populares, Series mejor valoradas, Series coreanas, En emisión hoy.
+- **Streaming platforms**: Netflix, Apple TV, Disney+, Prime Video, HBO Max, Paramount+ -- each platform's own series.
+- **TV en vivo**: a row per folder of the channel's live TV that you choose (Colombia and Deportes by default), its
+  channels as logo cards that play live straight from the home screen. A live channel never lands in "Continue
+  watching" and never counts as watched.
+- **Custom libraries**: any Destacado-style row of your own (`Western | discover-movies | genre=37`), one per line.
+
+How they behave:
+
+- Up to **150 titles** per genre, series or platform row (only titles your portal has), newest release first.
+- **Refreshed daily at 04:00**, and as soon as you save a change. Run "Sync libraries now" to refresh by hand.
+- Placed **after your server's own libraries**, in a fixed order: Novedades, genres, series, platforms, custom, live TV
+  last. A row you move yourself stays where you put it; one switched off and back on returns to its place.
+- Movie posters fall back to TMDB when the portal's are dead, and movies and shows get TMDB artwork (backdrops,
+  landscape thumbs, logos) for the home and details pages.
+- A title someone is watching, finished or marked favorite lately stays in its library after dropping out of the row.
+- A series watched in a home row shares its progress with the same series in the channel and in Next Up.
+- Users who can't open the Portalito channel don't see these libraries either.
+
+### New: a checkbox for every row
+
+- One checkbox per library, one per group, and a master switch. **Everything is on by default.**
+- **Switching a library off removes it right away** -- the library, its files and its titles, gone from the home screen
+  within seconds. Switching one on fills it within a few minutes.
+- Only what you switch off is ever removed. A library that's on but can't be built right now (no TMDB key for a while,
+  a catalog cleared, a Destacado row renamed) is kept as it is and picked up again once it can be. Nothing is removed
+  while the plugin isn't configured, and a library of your own that happens to include one of Portalito's folders
+  loses only that folder, never itself.
+- Each library shows its title count, or why it can't be built ("Choose a catalog", "Needs a TMDB API key").
+
+### New: a redesigned settings page
+
+- **Five tabs**: Connection, Home & libraries, Channel, IPTV, Maintenance. Portal protocol details, host discovery, CDN
+  signing and device extras are folded under their own sections, so a new install sees only what it needs.
+- **A status strip** at the top: the last connection test, how many libraries are on, and the library sync's progress,
+  last run and next run. A tab with something to look at shows a dot.
+- **A Save bar that stays in view** and says when there are unsaved changes.
+- **Required fields marked**, inline checks before saving (3DES key length, URLs) and warnings that don't block
+  (time zone, hosts). Every secret is masked, with a Show/Hide control.
+- **Lists one per line**: the Destacado rows and custom libraries are edited as multi-line lists instead of one long
+  `;`-separated line.
+- **Catalog pickers** for the Novedades libraries, filled from your VOD catalogs.
+- **Import / export** now ignores `# comments` after a value (as in `.env.example`), accepts quoted values, treats a
+  blank yes/no as its default, keeps your provisioned device serial when the pasted value is empty, and exports the
+  same keys `.env.example` uses.
+- Works in every Jellyfin theme, on phones (360 px) and with the keyboard (arrow keys between tabs).
+
+### Fixed and improved
+
+- Saving the settings no longer changes values you didn't touch: a playback source written in other casing, a catalog
+  saved by its label, a disabled-library key in other casing or a catalog list saved on several lines all survive a
+  save as they were.
+- The settings page stops asking the server for its status once you leave it.
+- Destacado's title matches are cached for a week (misses for a day), so the daily refresh doesn't search the portal
+  again for titles it already placed; TMDB list lookups are cached more widely.
+- Rotating the stream signing secret now also rewrites the home-screen libraries' links.
+
+### Upgrading from 0.x
+
+- **Expect a long first fill.** With everything on by default and a TMDB key set, the first 04:00 run (or the first save
+  of the settings) creates the genre, series, platform and live TV libraries: a few thousand portal calls, around an
+  hour. Later runs are much shorter.
+- **Novedades needs its catalogs.** Open **Home & libraries** and pick the catalog each Novedades library reads; until
+  then they show "Choose a catalog".
+- **Prefer fewer rows?** Untick what you don't want before the first run, or anytime later: it's removed on save.
+- Settings carry over. The old free-text "Destacado rows as libraries" field is now **Custom libraries**; the built-in
+  genre, series and platform rows replace what you may have listed there, so clear entries that duplicate them.
+
+### Known issues
+
+- A series that's both in a home row and being followed for Next Up is one series to Jellyfin's watch data, but whether
+  Next Up or Continue Watching ever lists it twice hasn't been verified.
+- Live TV rows show square logo cards in Jellyfin's web app; other clients may draw them differently.
+- Live channels play like the channel's own and need the portal's live TV to be reachable from the server.
+
 ## 0.6.0.0 — 2026-11-23
 
 Cleans up the decorated channel names in the TV IPTV tab.

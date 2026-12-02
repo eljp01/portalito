@@ -318,6 +318,61 @@ public class PluginConfiguration : BasePluginConfiguration
     /// </summary>
     public string FollowLibraryPath { get; set; } = string.Empty;
 
+    /// <summary>
+    /// Gets or sets a value indicating whether the plugin keeps its visible home-screen libraries at all (Novedades,
+    /// genres, series, platforms and custom ones; see <see cref="Recent.LibraryPresets"/>). On by default. Turning it off
+    /// removes them on save.
+    /// </summary>
+    public bool LibrariesEnabled { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets the built-in home-screen libraries switched off, as their keys (<see cref="Recent.LibraryPresets"/>),
+    /// comma-separated. Empty (the default) keeps every one, so a library added in a later version arrives switched on.
+    /// A library switched off is removed on save, with its files.
+    /// </summary>
+    public string DisabledLibraries { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets the channel's "TV en vivo" folders kept as home-screen libraries ("En vivo · Deportes"), one each,
+    /// below all the other libraries: folder names separated by <c>;</c> or new lines. Each holds the folder's channels
+    /// as links (no video), with a wide logo card. Defaults to <c>Colombia; Deportes</c> (owner decision 2026-12-02); a
+    /// name the portal doesn't list is skipped. Removing a folder removes its library.
+    /// </summary>
+    public string LiveLibraryFolders { get; set; } = "Colombia; Deportes";
+
+    /// <summary>
+    /// Gets or sets the catalog (its code or label, from <see cref="Catalogs"/>) whose best-rated recent movies fill the
+    /// visible "Novedades · Películas" library, so they reach Jellyfin's "Recently added" home row (which never reads
+    /// channels). The library needs one; empty (the default) leaves it out.
+    /// </summary>
+    public string RecentMoviesCatalog { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets the catalog (code or label) whose best-rated recent series fill the visible "Novedades · Series"
+    /// library, with all their episodes. Empty (the default) leaves it out.
+    /// </summary>
+    public string RecentSeriesCatalog { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets the catalog (code or label) whose best-rated recent series fill the visible "Novedades · Anime"
+    /// library, with all their episodes. Empty (the default) leaves it out.
+    /// </summary>
+    public string RecentAnimeCatalog { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets custom home-screen libraries, added after the built-in ones: entries separated by <c>;</c> or new
+    /// lines, each a Destacado row's label, optionally renamed (<c>Películas populares = Populares</c>), or a row of its own
+    /// in Destacado's syntax (<c>Western | discover-movies | genre=37</c>). A row of series becomes a TV library, a row of
+    /// movies a movie library; a mixed row (trending) can't. Empty (the default) adds none.
+    /// </summary>
+    public string CategoryLibraries { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Gets or sets the folder the "Novedades" libraries' files are written to (one sub-folder per library). Empty (the
+    /// default) means <c>portalito/novedades</c> under Jellyfin's data folder. Jellyfin must be able to write it.
+    /// </summary>
+    public string RecentLibraryPath { get; set; } = string.Empty;
+
     /// <summary>Gets or sets the secret that signs proxy URLs. Generated on first use when empty.</summary>
     public string ProxySigningSecret { get; set; } = string.Empty;
 

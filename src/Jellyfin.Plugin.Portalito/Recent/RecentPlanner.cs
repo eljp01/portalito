@@ -1,0 +1,526 @@
+using System.Globalization;
+using System.Text.Json.Nodes;
+using Jellyfin.Plugin.Portalito.Catalog;
+using Jellyfin.Plugin.Portalito.Configuration;
+using Jellyfin.Plugin.Portalito.Following;
+
+namespace Jellyfin.Plugin.Portalito.Recent;
+
+/// <summary>A series season a library may pick, with what TMDB needs to rate its show.</summary>
+public sealed record SeasonCandidate(string SeasonId, DateTime Released, string Name, string? Alias, string? ImdbId);
+
+/// <summary>A candidate title with its release day and TMDB's rating of it (null when TMDB doesn't know it).</summary>
+public sealed record Rated<T>(T Item, DateTime Released, double? Rating, int? Votes);
+
+/// <summary>
+/// A row kept as its own library, under <see cref="Name"/>: a Destacado row found by <see cref="RowLabel"/>, or the
+/// library's own <see cref="Row"/> when it defines one.
+/// </summary>
+public sealed record CategoryLibrary(string RowLabel, string Name, Metadata.FeaturedRow? Row = null);
+
+/// <summary>
+/// One home-screen library the settings describe (<see cref="RecentLibraries.Plan"/>): its key and name, whether the
+/// user has it switched on, and why it can't be built right now (<see cref="Problem"/>, null when it can).
+/// <see cref="Marker"/> and <see cref="Root"/> say which library on the server is this one (null only for an entry that
+/// can never be one of ours, e.g. a custom row named like a built-in library); <see cref="Spec"/> is null while its kind
+/// isn't known (an unknown or mixed row). A Novedades library reads <see cref="Catalog"/>, a live one the channel's
+/// "TV en vivo" folder <see cref="LiveFolder"/>, any other one <see cref="Row"/>.
+/// </summary>
+public sealed record PlannedLibrary(
+    string Key,
+    string Name,
+    LibraryGroup Group,
+    bool Enabled,
+    string? Problem,
+    MirrorLibrarySpec? Spec,
+    string? Root,
+    bool Shows,
+    string? Catalog,
+    Metadata.FeaturedRow? Row,
+    string? Marker,
+    string? LiveFolder = null)
+{
+    /// <summary>Whether the library is synced: switched on and buildable.</summary>
+    public bool Active => Enabled && Problem is null && Spec is not null && Root is not null;
+
+    /// <summary>
+    /// Whether the user wants the library kept: switched on, even if it can't be built right now (no TMDB key for a
+    /// while, a catalog cleared by mistake). Only a library nobody wants is removed (<see cref="RecentLibraries.Stale"/>).
+    /// </summary>
+    public bool Wanted => Enabled && Marker is not null && Root is not null;
+}
+
+/// <summary>A library on the server that carries one of the plugin's markers: its name, folder and marker file.</summary>
+public sealed record ExistingLibrary(string Name, string Location, string MarkerFile);
+
+/// <summary>Where the "Novedades" and category libraries live and what each one is.</summary>
+public static class RecentLibraries
+{
+    /// <summary>The movies library: visible, a movie library, recognized by its own marker file.</summary>
+    public static readonly MirrorLibrarySpec Movies = new(
+        "Novedades · Películas",
+        MediaBrowser.Model.Entities.CollectionTypeOptions.movies,
+        "portalito-novedades-peliculas.txt",
+        Hidden: false,
+        new[] { "Movie" });
+
+    /// <summary>The series library: visible, a TV library, recognized by its own marker file.</summary>
+    public static readonly MirrorLibrarySpec Series = new(
+        "Novedades · Series",
+        MediaBrowser.Model.Entities.CollectionTypeOptions.tvshows,
+        "portalito-novedades-series.txt",
+        Hidden: false,
+        new[] { "Series", "Season", "Episode" });
+
+    /// <summary>The anime library: like <see cref="Series"/>, from its own catalog.</summary>
+    public static readonly MirrorLibrarySpec Anime = new(
+        "Novedades · Anime",
+        MediaBrowser.Model.Entities.CollectionTypeOptions.tvshows,
+        "portalito-novedades-anime.txt",
+        Hidden: false,
+        new[] { "Series", "Season", "Episode" });
+
+    public const string MarkerText =
+        "Biblioteca \"Novedades\": la escribe el plugin Portalito con los estrenos más recientes de su catálogo, para la\n"
+        + "fila \"Agregado recientemente\" de Jellyfin. No la edites a mano: cada sincronización la reescribe.\n";
+
+    /// <summary>The folder holding every "Novedades" library: the configured one, else <c>portalito/novedades</c> under Jellyfin's data folder.</summary>
+    public static string Root(PluginConfiguration config, string dataPath)
+        => Path.GetFullPath(string.IsNullOrWhiteSpace(config.RecentLibraryPath)
+            ? Path.Combine(dataPath, "portalito", "novedades")
+            : config.RecentLibraryPath.Trim());
+
+    /// <summary>The movies library's own folder.</summary>
+    public static string MoviesRoot(PluginConfiguration config, string dataPath) => Path.Combine(Root(config, dataPath), "peliculas");
+
+    /// <summary>The series library's own folder.</summary>
+    public static string SeriesRoot(PluginConfiguration config, string dataPath) => Path.Combine(Root(config, dataPath), "series");
+
+    /// <summary>The anime library's own folder.</summary>
+    public static string AnimeRoot(PluginConfiguration config, string dataPath) => Path.Combine(Root(config, dataPath), "anime");
+
+    /// <summary>
+    /// The library a Destacado row becomes (<c>CategoryLibraries</c>): a TV library for a row of series, a movie library
+    /// for one of movies; visible, with its own marker file.
+    /// </summary>
+    public static MirrorLibrarySpec Category(string name, bool series) => new(
+        name,
+        series ? MediaBrowser.Model.Entities.CollectionTypeOptions.tvshows : MediaBrowser.Model.Entities.CollectionTypeOptions.movies,
+        CategoryMarker(name),
+        Hidden: false,
+        series ? new[] { "Series", "Season", "Episode" } : new[] { "Movie" });
+
+    /// <summary>The marker file of the category library called <paramref name="name"/>.</summary>
+    public static string CategoryMarker(string name) => "portalito-categoria-" + Slug(name) + ".txt";
+
+    /// <summary>A category library's own folder, under <c>categorias</c>.</summary>
+    public static string CategoryRoot(PluginConfiguration config, string dataPath, string name) => Path.Combine(Root(config, dataPath), "categorias", Slug(name));
+
+    /// <summary>The folder holding the "En vivo" libraries, one sub-folder each.</summary>
+    public static string LiveRoot(PluginConfiguration config, string dataPath) => Path.Combine(Root(config, dataPath), "envivo");
+
+    /// <summary>The library of the live folder called <paramref name="folder"/>: "En vivo · Deportes".</summary>
+    public static string LiveName(string folder) => "En vivo · " + folder;
+
+    /// <summary>
+    /// The library a "TV en vivo" folder becomes: a home-videos library (Jellyfin shows its home row as wide cards, which
+    /// suit channel logos), visible, with its own marker file.
+    /// </summary>
+    public static MirrorLibrarySpec Live(string folder) => new(
+        LiveName(folder),
+        MediaBrowser.Model.Entities.CollectionTypeOptions.homevideos,
+        "portalito-envivo-" + Slug(folder) + ".txt",
+        Hidden: false,
+        new[] { "Video" });
+
+    /// <summary>
+    /// Parses <c>LiveLibraryFolders</c>: "TV en vivo" folder names separated by <c>;</c> or new lines, in order; blanks
+    /// and repeats (by folder slug) skipped.
+    /// </summary>
+    public static IReadOnlyList<string> ParseLiveFolders(string? configured)
+        => (configured ?? string.Empty)
+            .Split(new[] { ';', '\n', '\r' }, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .DistinctBy(Slug)
+            .ToList();
+
+    /// <summary>A name as a folder/file name part: lowercase ASCII letters and digits joined by dashes ("Disney+" -> "disney").</summary>
+    public static string Slug(string name)
+    {
+        var builder = new System.Text.StringBuilder();
+        foreach (var ch in name.Normalize(System.Text.NormalizationForm.FormD))
+        {
+            if (char.IsAsciiLetterOrDigit(ch))
+            {
+                builder.Append(char.ToLowerInvariant(ch));
+            }
+            else if (CharUnicodeInfo.GetUnicodeCategory(ch) != UnicodeCategory.NonSpacingMark && builder.Length > 0 && builder[^1] != '-')
+            {
+                builder.Append('-');
+            }
+        }
+
+        var slug = builder.ToString().Trim('-');
+        return slug.Length == 0 ? "categoria" : slug;
+    }
+
+    /// <summary>
+    /// Parses <c>CategoryLibraries</c>: entries separated by <c>;</c> or new lines (not commas: a row's parameters use
+    /// them), each either a Destacado row's label, optionally renamed (<c>Originales Netflix = Netflix</c>), or a row of
+    /// its own in Destacado's syntax, named by its label (<c>Acción | discover-movies | genre=28</c>). Blank or unknown
+    /// entries are skipped, and so is a second entry whose library would share a folder with an earlier one.
+    /// </summary>
+    public static IReadOnlyList<CategoryLibrary> ParseCategories(string? configured)
+    {
+        var list = new List<CategoryLibrary>();
+        foreach (var raw in (configured ?? string.Empty).Split(new[] { ';', '\n', '\r' }, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        {
+            CategoryLibrary? entry;
+            if (raw.Contains('|', StringComparison.Ordinal))
+            {
+                entry = DiscoveryBrowser.ParseRows(raw) is [var row] ? new CategoryLibrary(row.Label, row.Label, row) : null;
+            }
+            else
+            {
+                var eq = raw.IndexOf('=');
+                var label = (eq >= 0 ? raw[..eq] : raw).Trim();
+                var name = (eq >= 0 ? raw[(eq + 1)..] : raw).Trim();
+                entry = label.Length == 0 ? null : new CategoryLibrary(label, name.Length == 0 ? label : name);
+            }
+
+            if (entry is not null && !list.Any(c => Slug(c.Name) == Slug(entry.Name)))
+            {
+                list.Add(entry);
+            }
+        }
+
+        return list;
+    }
+
+    /// <summary>
+    /// A user's library order (Jellyfin's <c>OrderedViews</c>, which also orders the home screen's "Recently added" rows)
+    /// with the plugin's libraries they haven't placed yet put in: right after the closest earlier library of
+    /// <paramref name="ours"/> already placed (so one turned back on returns to its spot), else before the closest later
+    /// one, else last -- after the server's own libraries. <paramref name="displayed"/> is the user's libraries as Jellyfin
+    /// lists them now, which already follows <paramref name="ordered"/>. A library of ours the user placed stays where it
+    /// is. Null when nothing needs placing.
+    /// </summary>
+    public static Guid[]? Order(IReadOnlyList<Guid> displayed, IReadOnlyCollection<Guid> ordered, IReadOnlyList<Guid> ours)
+    {
+        var missing = ours.Where(id => displayed.Contains(id) && !ordered.Contains(id)).ToList();
+        if (missing.Count == 0)
+        {
+            return null;
+        }
+
+        var result = displayed.Where(id => !missing.Contains(id)).ToList();
+        foreach (var id in missing)
+        {
+            var index = IndexOf(ours, id);
+            var before = ours.Take(index).Reverse().Select(o => result.IndexOf(o)).FirstOrDefault(p => p >= 0, -1);
+            var after = ours.Skip(index + 1).Select(o => result.IndexOf(o)).FirstOrDefault(p => p >= 0, -1);
+            result.Insert(before >= 0 ? before + 1 : after >= 0 ? after : result.Count, id);
+        }
+
+        // Libraries the user ordered but can't see now (hidden from their menus, or not shared with them) keep a place.
+        result.AddRange(ordered.Where(id => !result.Contains(id)));
+        return result.ToArray();
+    }
+
+    private static int IndexOf(IReadOnlyList<Guid> list, Guid id)
+    {
+        for (var i = 0; i < list.Count; i++)
+        {
+            if (list[i] == id)
+            {
+                return i;
+            }
+        }
+
+        return -1;
+    }
+
+    // ---- which libraries the settings ask for ----
+
+    /// <summary>
+    /// Every home-screen library the settings describe -- the built-in ones (<see cref="LibraryPresets.All"/>, in order),
+    /// then the custom rows of <c>CategoryLibraries</c>, then the live TV folders of <c>LiveLibraryFolders</c> -- each with whether it's switched on and, when it can't be built,
+    /// why. Only <see cref="PlannedLibrary.Active"/> ones are kept; a library of ours that isn't is removed
+    /// (<see cref="Stale"/>). Pure: reads the settings, not the server.
+    /// </summary>
+    public static IReadOnlyList<PlannedLibrary> Plan(PluginConfiguration config, string dataPath)
+    {
+        var on = config.LibrariesEnabled;
+        var disabled = LibraryPresets.Disabled(config.DisabledLibraries);
+        var hasTmdb = !string.IsNullOrWhiteSpace(config.TmdbApiKey);
+        var list = new List<PlannedLibrary>();
+        void AddLive()
+        {
+            foreach (var folder in ParseLiveFolders(config.LiveLibraryFolders))
+            {
+                var spec = Live(folder);
+                list.Add(new PlannedLibrary("live-" + Slug(folder), spec.Name, LibraryGroup.Live, on, null, spec, Path.Combine(LiveRoot(config, dataPath), Slug(folder)), false, null, null, spec.MarkerFile, folder));
+            }
+        }
+
+        foreach (var preset in LibraryPresets.All)
+        {
+            var enabled = on && !disabled.Contains(preset.Key);
+            if (preset.Group != LibraryGroup.Novedades)
+            {
+                var row = DiscoveryBrowser.ParseRows(preset.Row) is [var single] ? single : null;
+                list.Add(RowLibrary(preset.Key, preset.Name, preset.Group, enabled, row, null, hasTmdb, config, dataPath));
+                continue;
+            }
+
+            var (spec, catalog, root) = preset.Key switch
+            {
+                LibraryPresets.NovedadesMovies => (Movies, config.RecentMoviesCatalog, MoviesRoot(config, dataPath)),
+                LibraryPresets.NovedadesAnime => (Anime, config.RecentAnimeCatalog, AnimeRoot(config, dataPath)),
+                _ => (Series, config.RecentSeriesCatalog, SeriesRoot(config, dataPath)),
+            };
+            list.Add(new PlannedLibrary(
+                preset.Key,
+                spec.Name,
+                preset.Group,
+                enabled,
+                string.IsNullOrWhiteSpace(catalog) ? "Choose a catalog" : null,
+                spec,
+                root,
+                spec.Type == MediaBrowser.Model.Entities.CollectionTypeOptions.tvshows,
+                string.IsNullOrWhiteSpace(catalog) ? null : catalog.Trim(),
+                null,
+                spec.MarkerFile));
+        }
+
+        var featured = DiscoveryBrowser.ParseRows(config.FeaturedRows);
+        foreach (var custom in ParseCategories(config.CategoryLibraries))
+        {
+            var key = "custom-" + Slug(custom.Name);
+            if (list.Any(l => Slug(l.Name) == Slug(custom.Name)))
+            {
+                list.Add(new PlannedLibrary(key, custom.Name, LibraryGroup.Custom, on, "Same name as a built-in library", null, null, false, null, null, null));
+                continue;
+            }
+
+            var row = custom.Row ?? featured.FirstOrDefault(r => string.Equals(r.Label.Trim(), custom.RowLabel, StringComparison.OrdinalIgnoreCase));
+            list.Add(RowLibrary(key, custom.Name, LibraryGroup.Custom, on, row, $"No Destacado row called \"{custom.RowLabel}\"", hasTmdb, config, dataPath));
+        }
+
+        // Live TV goes last, below every other library (owner decision 2026-12-02).
+        AddLive();
+        return list;
+    }
+
+    private static PlannedLibrary RowLibrary(string key, string name, LibraryGroup group, bool enabled, Metadata.FeaturedRow? row, string? missingRow, bool hasTmdb, PluginConfiguration config, string dataPath)
+    {
+        // Folder and marker follow from the name alone, so a library whose row can't be read right now is still known.
+        var root = CategoryRoot(config, dataPath, name);
+        var marker = CategoryMarker(name);
+        if (row is null)
+        {
+            return new PlannedLibrary(key, name, group, enabled, missingRow ?? "Invalid row", null, root, false, null, null, marker);
+        }
+
+        if (!Metadata.TmdbLists.Sources.TryGetValue(row.Source, out var source) || source.IsSeries is not { } series)
+        {
+            return new PlannedLibrary(key, name, group, enabled, "The row mixes movies and series", null, root, false, null, row, marker);
+        }
+
+        return new PlannedLibrary(key, name, group, enabled, hasTmdb ? null : "Needs a TMDB API key", Category(name, series), root, series, null, row, marker);
+    }
+
+    /// <summary>Whether a file name is one of the marker files of a Novedades, live or category library (not Siguiendo's).</summary>
+    public static bool IsMarker(string fileName)
+        => (fileName.StartsWith("portalito-novedades-", StringComparison.Ordinal) || fileName.StartsWith("portalito-categoria-", StringComparison.Ordinal)
+            || fileName.StartsWith("portalito-envivo-", StringComparison.Ordinal))
+           && fileName.EndsWith(".txt", StringComparison.Ordinal);
+
+    /// <summary>
+    /// The store file (under <c>portalito</c> in Jellyfin's data folder) of the library with this marker:
+    /// <c>portalito-categoria-netflix.txt</c> -> <c>categoria-netflix.json</c>.
+    /// </summary>
+    public static string StoreOf(string markerFile)
+        => Path.ChangeExtension(markerFile.StartsWith("portalito-", StringComparison.Ordinal) ? markerFile["portalito-".Length..] : markerFile, ".json");
+
+    /// <summary>
+    /// The plugin's library folders on the server that nobody wants any more: switched off, removed from the custom list
+    /// (or renamed), or left on a folder that moved. One that is switched on but can't be built right now -- no TMDB key
+    /// for a while, a catalog cleared, a Destacado row renamed -- stays: it's only skipped by the sync, never deleted. A
+    /// folder is the plugin's only by its marker file, so nobody else's is ever listed.
+    /// </summary>
+    public static IReadOnlyList<ExistingLibrary> Stale(IEnumerable<ExistingLibrary> existing, IEnumerable<PlannedLibrary> planned)
+    {
+        var wanted = planned.Where(p => p.Wanted).ToList();
+        return existing
+            .Where(e => !wanted.Any(p => p.Marker == e.MarkerFile && SamePath(p.Root!, e.Location)))
+            .ToList();
+    }
+
+    /// <summary>Whether two paths name the same folder (full paths, trailing separators ignored).</summary>
+    public static bool SamePath(string a, string b)
+        => string.Equals(Path.GetFullPath(a).TrimEnd(Path.DirectorySeparatorChar), Path.GetFullPath(b).TrimEnd(Path.DirectorySeparatorChar), StringComparison.Ordinal);
+
+    /// <summary>The catalog named by <paramref name="wanted"/> (its code or label, any case); null when none matches or it's blank.</summary>
+    public static CatalogEntry? FindCatalog(IReadOnlyList<CatalogEntry> catalogs, string? wanted)
+    {
+        var name = wanted?.Trim();
+        return string.IsNullOrEmpty(name)
+            ? null
+            : catalogs.FirstOrDefault(c => string.Equals(c.Code, name, StringComparison.OrdinalIgnoreCase))
+              ?? catalogs.FirstOrDefault(c => string.Equals(c.Label, name, StringComparison.OrdinalIgnoreCase));
+    }
+}
+
+/// <summary>Which catalog titles a "Novedades" library holds. Pure: works on the portal's listing JSON.</summary>
+public static class RecentPlanner
+{
+    /// <summary>How many movies "Novedades · Películas" holds (besides ones people are watching).</summary>
+    public const int TitlesPerLibrary = 60;
+
+    /// <summary>The fewest titles a ranked library settles for before looking further back (<see cref="RankWindowsDays"/>).</summary>
+    public const int MinFill = 15;
+
+    /// <summary>
+    /// TMDB votes a title needs to count. Movies and series rate with tens to thousands of votes; anime has fewer on TMDB,
+    /// so it asks less. Below that a rating is a few people's opinion -- what let obscure titles in.
+    /// </summary>
+    public const int MinVotes = 25;
+
+    /// <summary>The same for anime.</summary>
+    public const int MinVotesAnime = 10;
+
+    /// <summary>
+    /// How many of the newest shows a series library holds (besides ones people are watching). Lower than for movies:
+    /// each show costs a few portal calls (its seasons and every season's episodes) when it's first written and every
+    /// <see cref="Following.ShowMirror.RefreshEvery"/> after.
+    /// </summary>
+    public const int ShowsPerLibrary = 40;
+
+    private static readonly HashSet<string> SeriesTypes = new(StringComparer.OrdinalIgnoreCase) { "teleplay", "series", "variety" };
+
+    /// <summary>Whether a listing entry is (a season of) a series rather than a movie.</summary>
+    public static bool IsSeries(JsonObject content)
+        => SeriesTypes.Contains(PortalJson.Str(content["programType"]) ?? string.Empty);
+
+    /// <summary>An entry's release day from its <c>releaseTime</c> ("2026-11-27"); null when it has none or only a year.</summary>
+    public static DateTime? Released(JsonObject content)
+        => PortalJson.Str(content["releaseTime"]) is { Length: >= 10 } text
+           && DateTime.TryParseExact(text[..10], "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var day)
+            ? DateTime.SpecifyKind(day, DateTimeKind.Unspecified)
+            : null;
+
+    /// <summary>
+    /// The newest <paramref name="count"/> movies of a listing already released on <paramref name="today"/>: series
+    /// skipped, and titles without a release day (they can't be placed) or dated later (the portal lists upcoming ones).
+    /// Newest first; a title listed twice counts once. <paramref name="runtime"/> gives a known runtime by contentId.
+    /// </summary>
+    public static IReadOnlyList<RecentMovie> NewestMovies(IEnumerable<JsonObject> listing, DateTime today, int count, Func<string, long?>? runtime = null)
+        => listing
+            .Where(c => !IsSeries(c))
+            .Select(c => Movie(c, runtime))
+            .OfType<RecentMovie>()
+            .Where(m => m.Released.Date <= today.Date)
+            .DistinctBy(m => m.ContentId)
+            .OrderByDescending(m => m.Released) // stable: same-day titles keep the portal's order
+            .Take(count)
+            .ToList();
+
+    /// <summary>
+    /// The listing's series seasons already released on <paramref name="today"/>, newest first, one per show name (the
+    /// newest season of it): what a series library picks its shows from. A season names its show only through a portal
+    /// call, so names collapse obvious repeats first; the caller still dedupes by show id.
+    /// </summary>
+    public static IReadOnlyList<SeasonCandidate> NewestSeasons(IEnumerable<JsonObject> listing, DateTime today)
+        => listing
+            .Where(IsSeries)
+            .Select(c => (Id: PortalJson.Str(c["contentId"]), Name: SeasonGrouping.StripSeasonForDisplay(PortalJson.Str(c["name"])), Item: c, Released: Released(c)))
+            .Where(s => VodItemId.IsSafePart(s.Id) && s.Released is { } day && day.Date <= today.Date)
+            .OrderByDescending(s => s.Released) // stable: same-day seasons keep the portal's order
+            .DistinctBy(s => s.Name.Length > 0 ? s.Name.ToLowerInvariant() : s.Id!)
+            .Select(s => new SeasonCandidate(
+                s.Id!,
+                s.Released!.Value,
+                s.Name.Length > 0 ? s.Name : s.Id!,
+                PortalJson.NonBlank(s.Item["alias"]) is { } alias ? SeasonGrouping.StripSeasonForDisplay(alias) : null,
+                PortalJson.ImdbId(s.Item["keyWords"])))
+            .ToList();
+
+    // ---- "del momento": the best-rated recent titles ----
+
+    /// <summary>How far back a ranked library looks, widening while too few titles qualify (see <see cref="TopRated{T}"/>).</summary>
+    public static readonly int[] RankWindowsDays = { 30, 60, 90 };
+
+    /// <summary>
+    /// The best-rated of the titles released in the last <see cref="RankWindowsDays"/> days -- the shortest window that
+    /// gives at least <paramref name="minFill"/> -- among those TMDB rated with at least <paramref name="minVotes"/> votes
+    /// (what keeps obscure titles out: a handful of votes says nothing), highest rating first (more votes breaking ties),
+    /// at most <paramref name="cap"/>.
+    /// </summary>
+    public static IReadOnlyList<T> TopRated<T>(IReadOnlyList<Rated<T>> candidates, DateTime today, int minVotes, int minFill, int cap)
+    {
+        IReadOnlyList<T> picked = Array.Empty<T>();
+        foreach (var days in RankWindowsDays)
+        {
+            var since = today.Date.AddDays(-days);
+            picked = candidates
+                .Where(c => c.Released.Date <= today.Date && c.Released.Date > since && c.Rating > 0 && c.Votes >= minVotes)
+                .OrderByDescending(c => c.Rating)
+                .ThenByDescending(c => c.Votes)
+                .Take(cap)
+                .Select(c => c.Item)
+                .ToList();
+            if (picked.Count >= minFill)
+            {
+                break;
+            }
+        }
+
+        return picked;
+    }
+
+    /// <summary>
+    /// The "date added" that puts a ranked title at <paramref name="rank"/> (0 = first) in Jellyfin's "Recently added"
+    /// row, which orders by it: today at noon, a minute earlier per place.
+    /// </summary>
+    public static DateTime RankAdded(DateTime today, int rank) => today.Date.AddHours(12).AddMinutes(-rank);
+
+    /// <summary>
+    /// A show's latest release: its newest episode aired by <paramref name="today"/>. What a category library dates a
+    /// show by -- the row's season is the one closest to the show's first air date (an old show's first season), not its
+    /// newest. Null when no episode has an air date.
+    /// </summary>
+    public static DateTime? LatestAired(Following.MirrorShow show, DateTime today)
+        => show.Episodes.Select(e => e.Aired).Where(a => a is { } d && d.Date <= today.Date).Max()?.Date;
+
+    /// <summary>
+    /// Whether a fresh list of titles looks cut short next to what the library holds -- under half of it, for a library
+    /// of 10 or more. The portal hiccuping mid-row leaves a partial row (a few of its searches failed); deleting
+    /// everything it misses would empty the library until the next good run. Then the sync only adds and refreshes.
+    /// </summary>
+    public static bool LooksPartial(int fresh, int existing) => existing >= 10 && fresh * 2 < existing;
+
+    /// <summary>A listing entry as a <see cref="RecentMovie"/>; null without a usable contentId or release day.</summary>
+    public static RecentMovie? Movie(JsonObject content, Func<string, long?>? runtime = null)
+    {
+        var contentId = PortalJson.Str(content["contentId"]);
+        if (!VodItemId.IsSafePart(contentId) || Released(content) is not { } released)
+        {
+            return null;
+        }
+
+        var score = PortalJson.Str(content["score"]) is { } s && double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var v) && v > 0 ? (float)v : (float?)null;
+        return new RecentMovie(
+            contentId!,
+            PortalJson.NonBlank(content["name"]) ?? contentId!,
+            released,
+            Year: PortalJson.Year(content["releaseTime"]),
+            OriginalTitle: PortalJson.NonBlank(content["alias"]),
+            Plot: PortalJson.NonBlank(content["description"]),
+            Rating: score,
+            Genres: PortalJson.CommaList(content["tags"]).Select(GenreLabels.ToSpanish).ToList(),
+            RunTimeTicks: runtime?.Invoke(contentId!) ?? RuntimeStore.ParseDuration(PortalJson.Str(content["duration"])),
+            PosterUrl: PortalJson.PosterUrl(content),
+            BackdropUrl: PortalJson.BackdropUrl(content),
+            ImdbId: PortalJson.ImdbId(content["keyWords"]));
+    }
+}

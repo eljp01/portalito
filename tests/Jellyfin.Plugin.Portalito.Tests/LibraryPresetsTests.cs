@@ -1,0 +1,271 @@
+using Jellyfin.Plugin.Portalito.Catalog;
+using Jellyfin.Plugin.Portalito.Configuration;
+using Jellyfin.Plugin.Portalito.Metadata;
+using Jellyfin.Plugin.Portalito.Recent;
+using Xunit;
+
+namespace Jellyfin.Plugin.Portalito.Tests;
+
+public class LibraryPresetsTests
+{
+    private const string Data = "/data";
+
+    private static PluginConfiguration Config(string disabled = "", bool tmdb = true, bool catalogs = true, string custom = "")
+        => new()
+        {
+            TmdbApiKey = tmdb ? "k" : string.Empty,
+            RecentSeriesCatalog = catalogs ? "Series" : string.Empty,
+            RecentMoviesCatalog = catalogs ? "Películas" : string.Empty,
+            RecentAnimeCatalog = catalogs ? "Anime" : string.Empty,
+            DisabledLibraries = disabled,
+            CategoryLibraries = custom,
+        };
+
+    [Fact]
+    public void Preset_keys_and_folders_are_unique()
+    {
+        Assert.Equal(LibraryPresets.All.Count, LibraryPresets.All.Select(p => p.Key).Distinct().Count());
+        Assert.Equal(LibraryPresets.All.Count, LibraryPresets.All.Select(p => RecentLibraries.Slug(p.Name)).Distinct().Count());
+    }
+
+    [Fact]
+    public void Every_row_preset_is_one_valid_row_of_movies_or_of_series()
+    {
+        foreach (var preset in LibraryPresets.All.Where(p => p.Group != LibraryGroup.Novedades))
+        {
+            var row = Assert.Single(DiscoveryBrowser.ParseRows(preset.Row));
+            Assert.True(TmdbLists.Sources.TryGetValue(row.Source, out var source), preset.Key);
+            Assert.NotNull(source!.IsSeries);
+            Assert.Equal(preset.Group == LibraryGroup.Genres, source.IsSeries == false);
+        }
+    }
+
+    [Fact]
+    public void Presets_follow_the_agreed_home_order()
+    {
+        Assert.Equal(
+            new[] { LibraryPresets.NovedadesSeries, LibraryPresets.NovedadesMovies, LibraryPresets.NovedadesAnime },
+            LibraryPresets.All.Take(3).Select(p => p.Key));
+        var groups = LibraryPresets.All.Select(p => p.Group).ToList();
+        Assert.Equal(groups.OrderBy(g => g), groups);
+        Assert.Equal(new[] { "Netflix", "Apple TV", "Disney+", "Prime Video", "HBO Max", "Paramount+" }, LibraryPresets.All.Where(p => p.Group == LibraryGroup.Platforms).Select(p => p.Name));
+    }
+
+    [Fact]
+    public void Everything_is_on_by_default()
+    {
+        var config = new PluginConfiguration();
+
+        Assert.True(config.LibrariesEnabled);
+        Assert.Empty(config.DisabledLibraries);
+        Assert.All(RecentLibraries.Plan(Config(), Data), p => Assert.True(p.Active, p.Key));
+    }
+
+    [Fact]
+    public void Switched_off_libraries_are_not_active()
+    {
+        var plan = RecentLibraries.Plan(Config("genre-horror, PLATFORM-PARAMOUNT;novedades-anime"), Data);
+
+        Assert.Equal(new[] { "novedades-anime", "genre-horror", "platform-paramount" }, plan.Where(p => !p.Active).Select(p => p.Key));
+        Assert.All(plan.Where(p => !p.Active), p => Assert.Null(p.Problem));
+    }
+
+    [Fact]
+    public void The_master_switch_turns_every_library_off()
+    {
+        var config = Config(custom: "Western | discover-movies | genre=37");
+        config.LibrariesEnabled = false;
+
+        Assert.All(RecentLibraries.Plan(config, Data), p => Assert.False(p.Active));
+    }
+
+    [Fact]
+    public void Novedades_without_a_catalog_says_so()
+    {
+        var plan = RecentLibraries.Plan(Config(catalogs: false), Data);
+
+        Assert.All(plan.Where(p => p.Group == LibraryGroup.Novedades), p =>
+        {
+            Assert.False(p.Active);
+            Assert.Equal("Choose a catalog", p.Problem);
+        });
+        Assert.All(plan.Where(p => p.Group != LibraryGroup.Novedades), p => Assert.True(p.Active));
+    }
+
+    [Fact]
+    public void Row_libraries_need_the_tmdb_key_and_novedades_dont()
+    {
+        var plan = RecentLibraries.Plan(Config(tmdb: false), Data);
+
+        Assert.All(plan.Where(p => p.Group is not LibraryGroup.Novedades and not LibraryGroup.Live), p => Assert.Equal("Needs a TMDB API key", p.Problem));
+        Assert.All(plan.Where(p => p.Group is LibraryGroup.Novedades or LibraryGroup.Live), p => Assert.True(p.Active));
+    }
+
+    [Fact]
+    public void Novedades_libraries_keep_their_folders_markers_and_stores()
+    {
+        var plan = RecentLibraries.Plan(Config(), Data);
+        var movies = plan.Single(p => p.Key == LibraryPresets.NovedadesMovies);
+
+        Assert.Equal("Películas", movies.Catalog);
+        Assert.False(movies.Shows);
+        Assert.Equal(RecentLibraries.Movies, movies.Spec);
+        Assert.Equal(Path.Combine(Data, "portalito", "novedades", "peliculas"), movies.Root);
+        Assert.Equal("novedades-peliculas.json", RecentLibraries.StoreOf(movies.Spec!.MarkerFile));
+        Assert.Equal("categoria-netflix.json", RecentLibraries.StoreOf(plan.Single(p => p.Key == "platform-netflix").Spec!.MarkerFile));
+    }
+
+    [Fact]
+    public void Custom_rows_come_after_the_built_in_ones()
+    {
+        var config = Config(custom: "Western | discover-movies | genre=37; Películas populares = Populares; Tendencias; Nada = Algo; Netflix | discover-tv | network=netflix");
+        config.FeaturedRows = "Películas populares | popular-movies; Tendencias | trending";
+        var custom = RecentLibraries.Plan(config, Data).Where(p => p.Group == LibraryGroup.Custom).ToList();
+
+        Assert.Equal(new[] { "Western", "Populares", "Tendencias", "Algo", "Netflix" }, custom.Select(p => p.Name));
+        Assert.True(custom[0].Active);
+        Assert.True(custom[1].Active);
+        Assert.Equal("The row mixes movies and series", custom[2].Problem);
+        Assert.Equal("No Destacado row called \"Nada\"", custom[3].Problem);
+        Assert.Equal("Same name as a built-in library", custom[4].Problem);
+    }
+
+    [Fact]
+    public void Live_libraries_come_last_one_per_folder()
+    {
+        var config = Config(custom: "Western | discover-movies | genre=37");
+        Assert.Equal("Colombia; Deportes", new PluginConfiguration().LiveLibraryFolders);
+
+        var plan = RecentLibraries.Plan(config, Data);
+        Assert.Equal(
+            new[] { "Paramount+", "Western", "En vivo · Colombia", "En vivo · Deportes" },
+            plan.TakeLast(4).Select(p => p.Name));
+
+        var deportes = plan.Single(p => p.Key == "live-deportes");
+        Assert.Equal(LibraryGroup.Live, deportes.Group);
+        Assert.Equal("Deportes", deportes.LiveFolder);
+        Assert.True(deportes.Active);
+        Assert.Equal(MediaBrowser.Model.Entities.CollectionTypeOptions.homevideos, deportes.Spec!.Type);
+        Assert.Equal(Path.Combine(Data, "portalito", "novedades", "envivo", "deportes"), deportes.Root);
+        Assert.True(RecentLibraries.IsMarker(deportes.Spec.MarkerFile));
+    }
+
+    [Fact]
+    public void Live_folders_parse_in_order_without_repeats()
+        => Assert.Equal(new[] { "México", "Deportes" }, RecentLibraries.ParseLiveFolders("México;\n Deportes ; deportes; MEXICO; ;"));
+
+    [Fact]
+    public void A_live_folder_dropped_from_the_list_is_stale()
+    {
+        var before = RecentLibraries.Plan(Config(), Data).Where(p => p.Group == LibraryGroup.Live)
+            .Select(p => new ExistingLibrary(p.Name, p.Root!, p.Spec!.MarkerFile)).ToList();
+        var config = Config();
+        config.LiveLibraryFolders = "Deportes";
+
+        Assert.Equal(new[] { "En vivo · Colombia" }, RecentLibraries.Stale(before, RecentLibraries.Plan(config, Data)).Select(s => s.Name));
+    }
+
+    [Fact]
+    public void Only_our_marker_files_count()
+    {
+        Assert.True(RecentLibraries.IsMarker("portalito-novedades-peliculas.txt"));
+        Assert.True(RecentLibraries.IsMarker("portalito-categoria-netflix.txt"));
+        Assert.False(RecentLibraries.IsMarker("portalito-siguiendo.txt"));
+        Assert.False(RecentLibraries.IsMarker("notes.txt"));
+    }
+
+    [Fact]
+    public void Libraries_switched_off_renamed_or_moved_are_stale_and_the_rest_are_not()
+    {
+        var plan = RecentLibraries.Plan(Config("genre-horror", custom: "Nuevo nombre | discover-movies | genre=37"), Data);
+        ExistingLibrary Existing(string key)
+        {
+            var p = plan.Single(l => l.Key == key);
+            return new ExistingLibrary(p.Name, p.Root!, p.Spec!.MarkerFile);
+        }
+
+        var kept = Existing("genre-action");
+        var off = Existing("genre-horror");
+        var renamed = new ExistingLibrary("Viejo nombre", Path.Combine(Data, "portalito", "novedades", "categorias", "viejo-nombre"), "portalito-categoria-viejo-nombre.txt");
+        var moved = kept with { Location = "/elsewhere/accion" };
+
+        var stale = RecentLibraries.Stale(new[] { kept, off, renamed, moved }, plan);
+
+        Assert.Equal(new[] { off, renamed, moved }, stale);
+    }
+
+    [Fact]
+    public void Libraries_that_are_on_but_cant_be_built_right_now_are_never_stale()
+    {
+        // Every library exists on the server, built with a full configuration.
+        var full = Config(custom: "Populares = Mis populares");
+        full.FeaturedRows = "Populares | popular-movies";
+        var existing = RecentLibraries.Plan(full, Data)
+            .Where(p => p.Spec is not null)
+            .Select(p => new ExistingLibrary(p.Name, p.Root!, p.Spec!.MarkerFile))
+            .ToList();
+        Assert.Equal(24, existing.Count);
+
+        // The TMDB key cleared for a while, the catalogs blanked by mistake, the Destacado row renamed: nothing goes.
+        var broken = Config(tmdb: false, catalogs: false, custom: "Populares = Mis populares");
+        broken.FeaturedRows = "Renombrada | popular-movies";
+        Assert.Empty(RecentLibraries.Stale(existing, RecentLibraries.Plan(broken, Data)));
+
+        // Removing the custom entry (or switching libraries off) does remove them.
+        Assert.Equal(new[] { "Mis populares" }, RecentLibraries.Stale(existing, RecentLibraries.Plan(Config(), Data)).Select(s => s.Name));
+    }
+
+    [Fact]
+    public void Nothing_is_removed_while_the_plugin_is_not_configured()
+    {
+        // Settings Jellyfin couldn't load come back as defaults: no hosts, no custom libraries.
+        Assert.False(LibraryCleaner.CanClean(new PluginConfiguration()));
+        Assert.True(LibraryCleaner.CanClean(new PluginConfiguration { Hosts = "host-a" }));
+    }
+
+    [Fact]
+    public void Libraries_a_user_ordered_but_cannot_see_keep_their_place()
+    {
+        Guid G(int n) => new(n, 0, 0, new byte[8]);
+        var (movies, hidden, ours) = (G(1), G(2), G(10));
+
+        Assert.Equal(new[] { movies, ours, hidden }, RecentLibraries.Order(new[] { movies, ours }, new[] { movies, hidden }, new[] { ours }));
+    }
+
+    [Fact]
+    public void A_save_removes_what_disappeared_and_fills_what_appeared()
+    {
+        var before = RecentTrigger.Signature(Config(), Data);
+
+        Assert.Equal((false, false), RecentTrigger.Changes(before, RecentTrigger.Signature(Config(), Data)));
+        Assert.Equal((true, false), RecentTrigger.Changes(before, RecentTrigger.Signature(Config("genre-horror"), Data)));
+        Assert.Equal((false, true), RecentTrigger.Changes(RecentTrigger.Signature(Config("genre-horror"), Data), before));
+
+        var otherCatalog = Config();
+        otherCatalog.RecentMoviesCatalog = "Estrenos";
+        Assert.Equal((true, true), RecentTrigger.Changes(before, RecentTrigger.Signature(otherCatalog, Data)));
+
+        var unrelated = Config();
+        unrelated.EpgTimeZone = "America/Bogota";
+        unrelated.SortFeaturedByRating = false;
+        Assert.Equal((false, false), RecentTrigger.Changes(before, RecentTrigger.Signature(unrelated, Data)));
+    }
+
+    [Fact]
+    public void A_library_switched_back_on_returns_to_its_place()
+    {
+        Guid G(int n) => new(n, 0, 0, new byte[8]);
+        var (movies, series, pelis, accion, terror, netflix) = (G(1), G(10), G(11), G(12), G(13), G(14));
+        var ours = new[] { series, pelis, accion, terror, netflix };
+        var ordered = new[] { movies, series, pelis, accion, netflix };
+
+        Assert.Equal(
+            new[] { movies, series, pelis, accion, terror, netflix },
+            RecentLibraries.Order(new[] { movies, series, pelis, accion, netflix, terror }, ordered, ours));
+
+        // The first of ours goes before the later ones already placed.
+        Assert.Equal(
+            new[] { movies, series, pelis, accion, netflix },
+            RecentLibraries.Order(new[] { movies, pelis, accion, netflix, series }, new[] { movies, pelis, accion, netflix }, new[] { series, pelis, accion, netflix }));
+    }
+}

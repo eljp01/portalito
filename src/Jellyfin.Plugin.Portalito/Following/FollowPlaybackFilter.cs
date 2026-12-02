@@ -67,13 +67,16 @@ public sealed class FollowPlaybackFilter : IAsyncActionFilter
                    && !itemId.Equals(Guid.Empty) // the user's root folder, on the page call; GetItemById throws for it
                    && Plugin.Instance?.Configuration is { } config
                    && _library.GetItemById(itemId) is { } found
-                   && FollowLibrary.Contains(FollowLibrary.Root(config, _paths.DataPath), found.Path)
+                   && IsMirrored(config, _paths.DataPath, found.Path)
             ? found
             : null;
 
+        // A live channel ("En vivo" libraries) has no episode to prepare and no subtitles to fetch: it's only streamed.
+        var live = item is not null && Plugin.Instance?.Configuration is { } current && IsLive(current, _paths.DataPath, item.Path);
+
         if (isPage)
         {
-            if (item is not null && EpisodePreparer.NeedsPreparing(item.Path, item.GetMediaStreams())
+            if (item is not null && !live && EpisodePreparer.NeedsPreparing(item.Path, item.GetMediaStreams())
                 && Caller(context) is { } viewer && item.IsVisible(viewer, false))
             {
                 await PrepareForPageAsync(item, context.HttpContext.RequestAborted).ConfigureAwait(false);
@@ -90,7 +93,7 @@ public sealed class FollowPlaybackFilter : IAsyncActionFilter
             context.ActionArguments["enableDirectStream"] = false;
 
             // Before the action: its re-probe of the .strm is what picks up the subtitle files written here.
-            if (Caller(context) is { } user && item.IsVisible(user, false))
+            if (!live && Caller(context) is { } user && item.IsVisible(user, false))
             {
                 await _subtitles.EnsureAsync(item.Path, context.HttpContext.RequestAborted).ConfigureAwait(false);
             }
@@ -157,6 +160,15 @@ public sealed class FollowPlaybackFilter : IAsyncActionFilter
             // Still preparing: the page shows the episode as it is now, and it's ready by the time it's opened again.
         }
     }
+
+    /// <summary>Whether <paramref name="path"/> is a file of a library the plugin writes: "Siguiendo" or one of the "Novedades" ones.</summary>
+    internal static bool IsMirrored(Configuration.PluginConfiguration config, string dataPath, string? path)
+        => FollowLibrary.Contains(FollowLibrary.Root(config, dataPath), path)
+           || FollowLibrary.Contains(Recent.RecentLibraries.Root(config, dataPath), path);
+
+    /// <summary>Whether <paramref name="path"/> is a channel of an "En vivo" library.</summary>
+    internal static bool IsLive(Configuration.PluginConfiguration config, string dataPath, string? path)
+        => FollowLibrary.Contains(Recent.RecentLibraries.LiveRoot(config, dataPath), path);
 
     /// <summary>The call that loads one item for its page: <c>/Items/{itemId}</c> and the older <c>/Users/{userId}/Items/{itemId}</c>.</summary>
     internal static bool IsItemPage(ControllerActionDescriptor? action)

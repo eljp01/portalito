@@ -48,8 +48,8 @@ public sealed class HttpTmdbTransport : ITmdbTransport
 /// </summary>
 public sealed record TitleQuery(string Title, string? OriginalTitle, int? Year, bool IsSeries, string? ImdbId = null);
 
-/// <summary>What TMDB can fill in. Any field may be null. <see cref="Id"/> is the match's TMDB id.</summary>
-public sealed record TmdbInfo(string? Overview, string? PosterUrl, int? Year = null, double? Rating = null, int? Id = null);
+/// <summary>What TMDB can fill in. Any field may be null. <see cref="Id"/> is the match's TMDB id; <see cref="Votes"/> how many voted its rating.</summary>
+public sealed record TmdbInfo(string? Overview, string? PosterUrl, int? Year = null, double? Rating = null, int? Id = null, int? Votes = null);
 
 /// <summary>A show's landscape art: a textless backdrop, a titled landscape (Jellyfin's Thumb), and its logo. Any may be null.</summary>
 public sealed record TmdbArtwork(string? BackdropUrl, string? ThumbUrl, string? LogoUrl)
@@ -154,23 +154,30 @@ public sealed class TmdbClient
         _transport = transport;
         _apiKey = apiKey;
         _cache = new TtlCache<TmdbInfo>(clock, TimeSpan.FromDays(7), capacity: 20_000);
-        _lists = new TtlCache<IReadOnlyList<TmdbEntry>>(clock, TimeSpan.FromHours(6), capacity: 64);
+        _lists = new TtlCache<IReadOnlyList<TmdbEntry>>(clock, TimeSpan.FromHours(6), capacity: 256);
         _artwork = new TtlCache<TmdbArtwork>(clock, TimeSpan.FromDays(7), capacity: 512);
         _completeSeasons = new TtlCache<TmdbSeason>(clock, TimeSpan.FromDays(14), capacity: 2_048);
         _airingSeasons = new TtlCache<TmdbSeason>(clock, TimeSpan.FromHours(24), capacity: 2_048);
     }
 
     /// <summary>A TV show's backdrop, landscape and logo (<see cref="PickArtwork"/>). A failed request throws and isn't cached.</summary>
-    public async Task<TmdbArtwork> ArtworkAsync(int tvId, CancellationToken cancellationToken)
+    public Task<TmdbArtwork> ArtworkAsync(int tvId, CancellationToken cancellationToken)
+        => ImagesAsync("tv", tvId, cancellationToken);
+
+    /// <summary>A movie's backdrop, landscape and logo, picked the same way as a show's. A failed request throws and isn't cached.</summary>
+    public Task<TmdbArtwork> MovieArtworkAsync(int movieId, CancellationToken cancellationToken)
+        => ImagesAsync("movie", movieId, cancellationToken);
+
+    private async Task<TmdbArtwork> ImagesAsync(string kind, int id, CancellationToken cancellationToken)
     {
-        var key = tvId.ToString(CultureInfo.InvariantCulture);
+        var key = kind + "/" + id.ToString(CultureInfo.InvariantCulture);
         if (_artwork.TryGet(key, out var cached))
         {
             return cached;
         }
 
         var body = await _transport.GetAsync(
-            $"tv/{key}/images",
+            $"{key}/images",
             new Dictionary<string, string> { ["api_key"] = _apiKey, ["include_image_language"] = "es,en,null" },
             cancellationToken).ConfigureAwait(false);
         var artwork = body is null ? TmdbArtwork.None : PickArtwork(JsonNode.Parse(body) as JsonObject);
@@ -240,9 +247,13 @@ public sealed class TmdbClient
     /// Spanish names match best) and en-US (for the portal's English <c>alias</c>). Empty for an unknown source or when
     /// TMDB answers nothing; an empty first page isn't cached, so a transient TMDB failure isn't remembered.
     /// </summary>
-    public async Task<IReadOnlyList<TmdbEntry>> ListAsync(FeaturedRow row, CancellationToken cancellationToken)
+    public Task<IReadOnlyList<TmdbEntry>> ListAsync(FeaturedRow row, CancellationToken cancellationToken)
+        => ListAsync(row, TmdbLists.MaxPages, cancellationToken);
+
+    /// <summary>The same, letting the row's <c>pages</c> go up to <paramref name="maxPages"/> (a library built from it).</summary>
+    public async Task<IReadOnlyList<TmdbEntry>> ListAsync(FeaturedRow row, int maxPages, CancellationToken cancellationToken)
     {
-        if (TmdbLists.Endpoint(row) is not { } endpoint)
+        if (TmdbLists.Endpoint(row, maxPages) is not { } endpoint)
         {
             return Array.Empty<TmdbEntry>();
         }
@@ -365,7 +376,8 @@ public sealed class TmdbClient
             poster,
             PortalJson.Year(match[query.IsSeries ? "first_air_date" : "release_date"]),
             PortalJson.Str(match["vote_average"]) is { } v && double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out var rating) && rating > 0 ? rating : null,
-            PortalJson.Int(match["id"]));
+            PortalJson.Int(match["id"]),
+            PortalJson.Int(match["vote_count"]));
         _cache.Set(key, info);
         return info;
     }
